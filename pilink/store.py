@@ -88,6 +88,17 @@ class Store:
         except (FileNotFoundError, ValueError):
             return default
 
+    def reset_identity(self):
+        self.peers = {}
+        self.save_peers()
+        try:
+            os.unlink(self._id_path)
+        except FileNotFoundError:
+            pass
+        self.identity = self._load_identity()
+        self.id_pub = crypto.pub_bytes(self.identity)
+        self.id = crypto.device_id(self.id_pub)
+
     def save_peers(self):
         data = {"version": 1, "peers": [p.to_json() for p in self.peers.values()]}
         _write_private(self._peers_path, json.dumps(data, indent=1).encode())

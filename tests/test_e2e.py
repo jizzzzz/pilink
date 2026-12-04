@@ -93,6 +93,52 @@ class E2E(unittest.TestCase):
         # and its saved pairing survives a daemon restart (store reload)
         self.assertIn(c.store.id, Store(self.h.d.store.dir).peers)
 
+    def test_pi_confirms_long_before_pc(self):
+        """The Pi user presses Matches first; the PC user takes 7 s. Both must still save."""
+        c = self.h.client()
+
+        def confirm(fp):
+            self.h.call(self.h.d.pair_local_confirm)
+            c.poll(7)      # a real app keeps reading and ignores messages before its user decides
+            return True
+        peer, fp = c.pair(self.h.addr, lambda: self.h.call(lambda: self.h.d.pairing.code), confirm, wait_pi=5)
+        time.sleep(0.2)
+        self.assertIn(c.store.id, self.h.d.store.peers)
+        self.assertEqual(peer.id, self.h.d.store.id)
+
+    def test_pc_confirms_long_before_pi(self):
+        c = self.h.client()
+        threading.Timer(4.0, lambda: self.h.call(self.h.d.pair_local_confirm)).start()
+        peer, fp = c.pair(self.h.addr, lambda: self.h.call(lambda: self.h.d.pairing.code),
+                          lambda fp: True, wait_pi=10)
+        self.assertIn(c.store.id, self.h.d.store.peers)
+
+    def test_pc_can_start_sharing_and_pi_hello_has_boot(self):
+        c, _ = self.paired_session()
+        hello = c.wait_for("hello")
+        self.assertIsNotNone(hello.get("boot"))
+        c.send_ctrl({"t": "share_request"})
+        c.poll(0.3)
+        self.assertEqual(self.h.d.share, "on")
+        self.assertEqual(self.h.d.share_peer, c.store.id)
+
+    def test_reset_back_to_first_setup(self):
+        c, _ = self.paired_session()
+        old_id = self.h.d.store.id
+        r = self.h.call(self.h.d.command, {"cmd": "reset"})
+        self.assertEqual(r["removed"], ["TEST-pc"])
+        self.assertEqual(self.h.d.store.peers, {})
+        self.assertTrue(self.h.call(self.h.d.pairing_open))
+        self.assertEqual(self.h.d.store.id, old_id)
+        r = self.h.call(self.h.d.command, {"cmd": "reset", "identity": True})
+        self.assertNotEqual(self.h.d.store.id, old_id)
+        self.assertEqual(Store(self.h.d.store.dir).id, self.h.d.store.id)    # persisted
+        # a fresh PC can pair from the beginning again
+        c2 = self.h.client("again")
+        found = c2.discover([self.h.addr], timeout=0.4)
+        self.assertTrue(found and found[0]["pairing"])
+        self.h.pair(c2)
+
     def test_wrong_code_three_times_locks(self):
         for i in range(3):
             c = self.h.client("bad%d" % i)

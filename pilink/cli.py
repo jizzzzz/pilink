@@ -95,6 +95,9 @@ def main(argv=None):
     sub.add_parser("devices", help="list paired devices")
     r = sub.add_parser("remove", help="unpair a device")
     r.add_argument("id", help="device id (the first characters are enough)")
+    rs = sub.add_parser("reset", help="forget all paired PCs and start setup from the beginning")
+    rs.add_argument("--identity", action="store_true", help="also make a new identity key (new fingerprint)")
+    rs.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     sub.add_parser("prompt", help="open the graphical pairing window")
     args = ap.parse_args(argv)
 
@@ -111,6 +114,15 @@ def main(argv=None):
     if args.cmd in (None, "status", "devices"):
         _s, _f, st = request({"cmd": "status"})
         show_status(st)
+        return 0
+    if args.cmd == "reset":
+        if not args.yes:
+            what = "all paired PCs" + (" and this machine's identity key" if args.identity else "")
+            if input("Forget %s? Each PC must pair again. [y/N] " % what).strip().lower() != "y":
+                return 1
+        _s, _f, resp = request({"cmd": "reset", "identity": args.identity})
+        print("Forgot: %s" % (", ".join(resp.get("removed") or []) or "nothing"))
+        print("Pairing is open: on the PC choose Find devices > Pair.")
         return 0
     if args.cmd == "remove":
         _s, _f, resp = request({"cmd": "remove", "id": args.id})

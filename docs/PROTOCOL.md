@@ -61,7 +61,12 @@ Send this message **at the same time on every active interface**:
   The PC checks `rtag` against each of its stored `dk` values to know which paired Pi answered.
   No name or ID is sent in this case.
 
-If nothing matches, the Pi does not answer at all. Remember the source address of a valid reply,
+When pairing is open **and** a tag matched, the reply has both forms in one message
+(`name`, `id`, `"pairing":true` **and** `rtag`). Treat that Pi as already paired.
+
+If nothing matches, the Pi does not answer at all. If a scan finds nothing, show:
+*"No PiLink device found. Make sure the Pi is on the same network. To pair a new PC, run
+`pilink pair` on the Pi."* Remember the source address of a valid reply,
 including the IPv6 scope id: that is the Pi's current address.
 
 **One Pi can answer from several addresses**, one per interface: its Wi-Fi IPv4 address, its
@@ -85,8 +90,14 @@ address you received.
 4. Both screens show a fingerprint. The user presses **Matches** on both.
 5. Paired.
 
-Pairing only works while the Pi's pairing window is open: on first install, or from *Pair new PC* on
-the Pi, for 2 minutes. The Pi handles one pairing at a time. 3 wrong codes lock pairing for 60 s.
+Pairing only works while the Pi's pairing window is open:
+
+- **automatically** while no PC is paired yet (first-time setup needs nothing on the Pi beyond reading
+  the code and pressing **Matches**);
+- after that, for 2 minutes after someone runs `pilink pair` on the Pi (a *Pair new PC* menu item
+  will come later).
+
+The Pi handles one pairing at a time. 3 wrong codes lock pairing for 60 s.
 
 Messages are plaintext JSON (type `0x01`). `pid` is 8 random bytes chosen by the PC, and it appears
 in every pairing message.
@@ -129,8 +140,16 @@ FP        = H("PILINK-FP1" || T)[0:8]
 - **Commit first.** The PC must send the commit (P1) before it sees the Pi's keys, and must reveal
   exactly the committed values. This is what stops an attacker from grinding keys to fake a
   matching fingerprint.
-- **Retransmission.** Resend each message every 1 s, up to 5 times, until the expected reply
+- **Retransmission.** Resend P1, P3 and P4 every 1 s, up to 5 times, until the expected reply
   arrives. The Pi treats duplicate messages (same `pid`) idempotently.
+- **Confirmation step (P6/P7).** The two users press **Matches** at different times, possibly a
+  minute apart.
+  - After the local user presses Matches, resend your P6 every 1 s until you receive P7, for up to
+    120 s from P1.
+  - Keep listening for the other side's P6 for the whole 120 s, and answer **every** P6 you receive
+    with P7, including duplicates.
+  - **Don't discard a peer's P6 that arrives before your own user has pressed Matches.** Verify it,
+    remember it, and ack it. The Pi does all of this too.
 - **Wrong code.**
   - If the Pi rejects P4, it sends `pair_abort` with reason `bad_code`.
   - If P5's MAC is wrong, the PC sends `pair_abort` (the Pi showing the code is not genuine).
@@ -143,6 +162,12 @@ FP        = H("PILINK-FP1" || T)[0:8]
   `k_confirm` are thrown away.
 - **Paired devices page:** list each paired Pi with its name, FP and paired date, plus a
   **Remove** button. Removing a Pi deletes its record immediately.
+- **Unpaired on one side only.** The Pi silently ignores a PC it has forgotten, both its
+  discovery tags and its handshakes. This happens after `pilink remove` or `pilink reset` on the
+  Pi. When a paired Pi gives no answer to discovery or `hs_init` for 30 s, show it as *Offline*,
+  with a **Pair again** button.
+- **Pairing again** with a Pi you already know (same Pi device ID) replaces the old record. The Pi
+  likewise replaces its record of your PC.
 
 ## 5. Secure session (every connection after pairing)
 
@@ -204,12 +229,13 @@ handles a duplicate `id` only once.
 
 | Message | Direction | Meaning |
 |---|---|---|
-| `{"t":"share_request"}` | Pi→PC | User clicked the Pi's taskbar button or the GPIO button. Show *Allow?*, as the app does today. Offer "Always allow this Pi" as an option, stored per Pi. |
+| `{"t":"share_request"}` | Pi→PC | The Pi's user asked to share: today `pilink share` / `pilink toggle` on the Pi, later its taskbar button and GPIO button. Show *Allow?*, as the app does today. Offer "Always allow this Pi" as an option, stored per Pi; then answer `share_accept` without asking. |
+| `{"t":"share_request"}` | PC→Pi | The **PC's** user starts sharing from the tray (*Share with <Pi name>*). A paired PC is trusted, so the Pi starts at once without asking and answers `share_state` `on`. If the Pi is already sharing with another PC, it answers `share_state` `off`. |
 | `{"t":"share_accept"}` / `{"t":"share_decline"}` | PC→Pi | The user's answer |
 | `{"t":"share_stop"}` | either | End sharing. Release everything. |
 | `{"t":"share_state","on":true\|false}` | Pi→PC | The Pi's view of sharing, sent after the handshake and on every change |
 | `{"t":"screen","w":3840,"h":2160}` | Pi→PC | Size in pixels of the Pi's desktop (all monitors). If not received, assume 1920×1080. |
-| `{"t":"hello","name":..,"app":"PiRemote x.y","caps":["input-v1"],"boot":"<8 random bytes>"}` | both | Sent once after each handshake. `boot` is chosen once when the PC app starts and stays the same until it exits (section 6.2). The Pi does not send `boot`. |
+| `{"t":"hello","name":..,"app":"PiRemote x.y","caps":["input-v1"],"boot":"<8 random bytes>"}` | both | Sent once after each handshake. Each side chooses `boot` once at program start and keeps it until it exits. **The Pi sends one too.** Message `id`s restart at 1 when the sender restarts, so when the peer's `boot` changes, clear your set of already-handled ids. The PC's `boot` also restarts key sequence numbers (section 6.2). |
 
 The PC keeps the session up for as long as the app runs (pings every 2 s cost almost nothing). The
 Pi can then reach the PC with `share_request` at any time.
@@ -303,7 +329,7 @@ Until then, keep using the existing HTTP endpoints for them. Don't build them on
 | Discovery resend / window | 1 s / 5 s |
 | Pairing window on the Pi / pairing timeout | 2 min / 120 s from P1 |
 | Wrong codes before lock / lock time | 3 / 60 s |
-| Pairing retransmit | every 1 s, up to 5 times |
+| Pairing retransmit | P1/P3/P4: every 1 s, up to 5 times. P6: every 1 s until acked, up to 120 s from P1 |
 | Ping while idle / reconnect after silence | 2 s / 6 s |
 | Rekey | 120 s or 2^20 packets, keeping the old session for 10 s |
 | Control retransmit | every 500 ms, up to 10 times |

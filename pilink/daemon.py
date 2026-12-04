@@ -135,6 +135,7 @@ class Daemon:
         self._hs_rate = RateLimit(5, 10)
         self._log_rate = RateLimit(1 / 60, 3)
         self._stopping = None
+        self.boot = b64e(secrets.token_bytes(8))   # new on every daemon start; the PC resets its dedupe
 
     # ------------------------------------------------------------------ setup
 
@@ -392,7 +393,7 @@ class Daemon:
         p.local_ok = True
         msg = pack_json({"t": "pair_confirm", "pid": b64e(p.pid),
                          "mac": b64e(crypto.pair_confirm(p.k_confirm, b"OK-PI", p.T))})
-        self._pair_retx(p, msg, PAIR_TRIES)
+        self._pair_retx(p, msg, int(PAIR_TIMEOUT / PAIR_RETRY))   # until acked or pairing ends
         self._pair_maybe_finish()
         self._pair_event()
         return True
@@ -541,7 +542,7 @@ class Daemon:
         if fresh:
             log.info("%s connected", p.name if p else peer.hex()[:8])
         self.send_ctrl(peer, {"t": "hello", "name": self.store.name, "app": "pilink-linux 0.1",
-                              "caps": ["input-v1"]})
+                              "caps": ["input-v1"], "boot": self.boot})
         self.send_ctrl(peer, {"t": "share_state", "on": self.share == "on" and self.share_peer == peer})
         w, h = self.screen_size()
         self.send_ctrl(peer, {"t": "screen", "w": w, "h": h})
@@ -608,6 +609,12 @@ class Daemon:
         elif t == "share_accept":
             if self.share == "requesting":
                 self.start_share(peer)
+        elif t == "share_request":
+            # the PC side asks to share (its user is at the PC): paired PCs are trusted
+            if self.share in ("off", "requesting"):
+                self.start_share(peer)
+            elif self.share_peer != peer:
+                self.send_ctrl(peer, {"t": "share_state", "on": False})
         elif t == "share_decline":
             if self.share == "requesting":
                 log.info("sharing declined on the PC")
@@ -790,6 +797,8 @@ class Daemon:
                 return self.request_share()
             self.stop_share()
             return {"ok": True, "share": "off"}
+        if cmd == "reset":
+            return self.reset(bool(req.get("identity")))
         if cmd == "remove":
             prefix = str(req.get("id", "")).strip().lower()
             match = [p for p in self.store.peers if p.hex().startswith(prefix)] if prefix else []
@@ -797,6 +806,21 @@ class Daemon:
                 return {"ok": False, "error": "no single paired device matches that id"}
             return self.remove_peer(match[0])
         return {"ok": False, "error": "unknown command"}
+
+    def reset(self, identity=False):
+        """Forgets every paired PC (and optionally makes a new identity): back to first-time setup."""
+        names = [p.name for p in self.store.peers.values()]
+        for peer in list(self.store.peers):
+            self.remove_peer(peer)
+        if self.pairing:
+            self._pair_abort("cancel")
+        self.pair_fails, self.pair_locked_until = 0, 0.0
+        if identity:
+            self.store.reset_identity()
+            log.info("new identity %s", self.store.id.hex()[:8])
+        log.info("reset: pairing is open again")
+        self._broadcast_status()
+        return {"ok": True, "removed": names, "id": self.store.id.hex()}
 
     def remove_peer(self, peer):
         name = self.store.peers[peer].name
