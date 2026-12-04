@@ -9,5 +9,5 @@ Profiles=send;
 Name=Send to PC
 MimeTypes=all/allfiles;
 SelectionCount=>0
-Schemes=file;
+Schemes=*;
 Exec=@BIN@ send %F
