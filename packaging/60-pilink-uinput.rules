@@ -1,0 +1,2 @@
+# PiLink: let the logged-in desktop user (uaccess) and the input group create virtual input devices.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"

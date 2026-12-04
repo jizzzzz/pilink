@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.tmp
+*.bundle
+*.before-*
+/build/
+/dist/
+# never commit keys or pairings
+identity.key
+peers.json

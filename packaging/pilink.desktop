@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PiLink receiver
+Comment=Keyboard and mouse from a paired PC
+Exec=@BIN@ daemon
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

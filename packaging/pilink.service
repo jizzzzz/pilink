@@ -1,0 +1,21 @@
+# PiLink receiver: keyboard and mouse from a paired PC. Installed by install.sh.
+[Unit]
+Description=PiLink receiver (keyboard and mouse from a paired PC)
+After=graphical-session.target network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart=@BIN@ daemon
+Restart=on-failure
+RestartSec=3
+# Idle it sleeps in the event loop (no polling); these are guards, not normal use.
+CPUQuota=50%
+TasksMax=16
+# Ignored where the user manager has no memory controller (e.g. Raspberry Pi OS).
+MemoryMax=128M
+OOMScoreAdjust=200
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
