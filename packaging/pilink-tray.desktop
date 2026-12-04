@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PiLink tray icon
+Comment=PiLink status and controls in the system tray
+Exec=@BIN@ tray
+Icon=pilink
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3

@@ -22,6 +22,22 @@ def request(obj, path=None):
     return s, f, json.loads(f.readline())
 
 
+def locked_request(obj):
+    """A command that needs the Settings password when PiLink Settings are locked."""
+    s, f, resp = request(obj)
+    if resp.get("locked"):
+        import getpass
+        for _ in range(3):
+            pw = getpass.getpass("PiLink settings are locked. Password: ")
+            s, f, resp = request(dict(obj, password=pw))
+            if not resp.get("locked"):
+                break
+            print("Wrong password.", file=sys.stderr)
+        else:
+            sys.exit("Not changed.")
+    return s, f, resp
+
+
 def show_status(st):
     print("%s  (id %s, UDP %d)%s" % (st["name"], st["id"][:8], st["port"], "  [dry-run]" if st.get("dry_run") else ""))
     if st.get("pair_locked"):
@@ -31,6 +47,8 @@ def show_status(st):
         print("Pairing: OPEN" + (" (%d s left)" % left if left else " (no PC paired yet)"))
     else:
         print("Pairing: closed")
+    if st.get("settings_locked"):
+        print("Settings: locked (password needed to pair, remove or reset)")
     print("Sharing: %s%s" % (st["share"], " with " + st["share_peer"] if st.get("share_peer") else ""))
     if not st["peers"]:
         print("Paired devices: none")
@@ -41,7 +59,7 @@ def show_status(st):
 
 def pair_terminal():
     """Opens the pairing window and walks through it in the terminal (works headless)."""
-    s, f, st = request({"cmd": "pair"})
+    s, f, st = locked_request({"cmd": "pair"})
     print("Pairing open for 2 minutes on %s. On the PC: Find devices > Pair." % st["name"])
     s2, f2, _ = request({"cmd": "watch", "ui": True})
     shown = set()
@@ -101,6 +119,9 @@ def main(argv=None):
     rs.add_argument("--identity", action="store_true", help="also make a new identity key (new fingerprint)")
     rs.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     sub.add_parser("prompt", help="open the graphical pairing window")
+    sub.add_parser("settings", help="open the Settings window (PC permissions, push button, lock)")
+    tr = sub.add_parser("tray", help="show the PiLink icon in the system tray (started at login)")
+    tr.add_argument("--open", action="store_true", help="from the app menu: start PiLink, pair or show its state")
     args = ap.parse_args(argv)
 
     if args.cmd == "daemon":
@@ -110,6 +131,12 @@ def main(argv=None):
         return 0
     if args.cmd == "pair":
         return pair_terminal()
+    if args.cmd == "tray":
+        from .tray import main as tray_main
+        return tray_main(["--open"] if args.open else [])
+    if args.cmd == "settings":
+        from .settings_window import main as settings_main
+        return settings_main()
     if args.cmd == "prompt":
         from .prompt import main as prompt_main
         return prompt_main()
@@ -122,7 +149,7 @@ def main(argv=None):
             what = "all paired PCs" + (" and this machine's identity key" if args.identity else "")
             if input("Forget %s? Each PC must pair again. [y/N] " % what).strip().lower() != "y":
                 return 1
-        _s, _f, resp = request({"cmd": "reset", "identity": args.identity})
+        _s, _f, resp = locked_request({"cmd": "reset", "identity": args.identity})
         print("Forgot: %s" % (", ".join(resp.get("removed") or []) or "nothing"))
         print("Pairing is open: on the PC choose Find devices > Pair.")
         return 0
@@ -134,7 +161,7 @@ def main(argv=None):
                   else "; no PC is connected now, it will be offered when one connects"))
             return 0
     elif args.cmd == "remove":
-        _s, _f, resp = request({"cmd": "remove", "id": args.id})
+        _s, _f, resp = locked_request({"cmd": "remove", "id": args.id})
     else:
         _s, _f, resp = request({"cmd": args.cmd})
     if not resp.get("ok"):

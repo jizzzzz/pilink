@@ -6,7 +6,7 @@
 Click = share / stop. Right-click = menu: Pair a PC, Send files to PC, Stop sharing,
 Paired devices (with Remove). Follows the daemon live over its control socket (`watch`);
 no polling while it is connected. A push button on a GPIO line can toggle sharing too
-(PILINK_BUTTON_GPIO=17 by default on a Raspberry Pi 5, "off" to disable).
+(set in PiLink Settings; PILINK_BUTTON_GPIO=<n>|off overrides).
 
 States (icon colour): off (no PC connected, grey), ready (a paired PC is connected),
 asking (waiting for Allow on the PC, blinking), sharing, error (red, clears after 8 s).
@@ -288,70 +288,26 @@ class PanelButton:
 
     # -- optional hardware button ----------------------------------------------------------
     def attach_gpio_button(self):
-        """A normally-open push button between a GPIO line and ground toggles sharing."""
-        pin = os.environ.get("PILINK_BUTTON_GPIO") or os.environ.get("PI_REMOTE_BUTTON_GPIO") or "17"
-        if pin.lower() == "off":
-            return
-        chip = None
-        try:
-            import gpiod
-            chip = gpiod.Chip("pinctrl-rp1", gpiod.Chip.OPEN_BY_LABEL)
-            line = chip.find_line("GPIO%d" % int(pin))
-            if line is None:
-                raise ValueError("line not found on the RP1 controller")
-            line.request(consumer="pilink-toggle", type=gpiod.LINE_REQ_EV_BOTH_EDGES,
-                         flags=gpiod.LINE_REQ_FLAG_BIAS_PULL_UP)
-            pressed = line.get_value() == 0
-        except (ImportError, OSError, ValueError, AttributeError) as exc:
-            if chip is not None:
-                chip.close()
-            print("PiLink GPIO%s button unavailable: %s" % (pin, exc), file=sys.stderr)
-            return
-        timer = watch = 0
+        detach = attach_gpio(self.btn.clicked)
+        if detach:
+            self.btn.connect("destroy", lambda *_: detach())
 
-        def detach(*_):
-            nonlocal timer, watch
-            if timer:
-                GLib.source_remove(timer)
-                timer = 0
-            if watch:
-                GLib.source_remove(watch)
-                watch = 0
-                chip.close()
 
-        def settled():
-            nonlocal timer, pressed
-            timer = 0
-            try:
-                down = line.get_value() == 0
-            except OSError:
-                detach()
-                return False
-            if down != pressed:
-                pressed = down
-                if down:
-                    self.btn.clicked()
-            return False
-
-        def edge(_fd, condition):
-            nonlocal timer
-            if condition & (GLib.IO_ERR | GLib.IO_HUP | GLib.IO_NVAL):
-                detach()
-                return False
-            try:
-                line.event_read_multiple()
-            except OSError:
-                detach()
-                return False
-            if timer:
-                GLib.source_remove(timer)
-            timer = GLib.timeout_add(40, settled)       # debounce
-            return True
-
-        watch = GLib.io_add_watch(line.event_get_fd(), GLib.PRIORITY_DEFAULT,
-                                  GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP | GLib.IO_NVAL, edge)
-        self.btn.connect("destroy", detach)
-
+def attach_gpio(on_press):
+    """The Raspberry Pi push button from Settings (or PILINK_BUTTON_GPIO=<n>|off); see gpio.py.
+    Returns a detach function, or None when there is no button here."""
+    from .gpio import attach
+    from .settings import Settings, is_raspberry_pi
+    env = os.environ.get("PILINK_BUTTON_GPIO") or os.environ.get("PI_REMOTE_BUTTON_GPIO")
+    enabled, pin = Settings().button()
+    if env:
+        if env.lower() == "off":
+            return None
+        enabled, pin = True, int(env)
+    if not enabled or not is_raspberry_pi():
+        return None
+    detach, _err = attach(pin, on_press)
+    return detach
 
 def main():
     """Stand-alone test window: `python3 -m pilink.panel`."""

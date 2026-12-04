@@ -145,11 +145,27 @@ ACT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/file-manager/actions"
 mkdir -p "$ACT_DIR"
 sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-send.desktop" > "$ACT_DIR/pilink-send.desktop"
 
-# 6. Hints -----------------------------------------------------------------------------------
+# 6. Tray icon (started at login on any desktop with a system tray) and app-menu entry ---------
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+AUTO="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps" "$AUTO"
+cp "$SRC/pilink/icons/pilink.svg" "$DATA/icons/hicolor/scalable/apps/pilink.svg"
+sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-app.desktop" > "$DATA/applications/pilink.desktop"
+sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-tray.desktop" > "$AUTO/pilink-tray.desktop"
+command -v gtk-update-icon-cache >/dev/null 2>&1 && \
+    gtk-update-icon-cache -q -t "$DATA/icons/hicolor" 2>/dev/null || true
+command -v update-desktop-database >/dev/null 2>&1 && \
+    update-desktop-database -q "$DATA/applications" 2>/dev/null || true
+say "Added PiLink to the app menu and the system tray"
+if [ "$START" = 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+    nohup "$BIN" tray >/dev/null 2>&1 &         # a second copy just exits
+fi
+
+# 7. Hints -----------------------------------------------------------------------------------
 if command -v ufw >/dev/null 2>&1 || command -v firewall-cmd >/dev/null 2>&1; then
-    echo "  If a firewall is on, allow UDP 4260:"
-    echo "    sudo ufw allow 4260/udp      or"
-    echo "    sudo firewall-cmd --permanent --add-port=4260/udp && sudo firewall-cmd --reload"
+    echo "  If a firewall is on, allow port 4260 (UDP and TCP):"
+    echo "    sudo ufw allow 4260      or"
+    echo "    sudo firewall-cmd --permanent --add-port=4260/udp --add-port=4260/tcp && sudo firewall-cmd --reload"
 fi
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;

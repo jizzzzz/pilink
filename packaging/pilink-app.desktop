@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PiLink
+GenericName=Keyboard and mouse sharing
+Comment=Use a paired PC's keyboard and mouse on this computer
+Exec=@BIN@ tray --open
+Icon=pilink
+Terminal=false
+Categories=Utility;
+Keywords=keyboard;mouse;share;pc;windows;remote;clipboard;
+StartupNotify=false

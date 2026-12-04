@@ -18,6 +18,7 @@ import time
 from . import crypto, screen, transfers, wire
 from .desktop import CLIP_MAX, Clipboard, notify
 from .gestures import Gestures
+from .settings import Settings
 from .injector import Injector, LogSink, UinputSink
 from .stream import CHUNK, StreamError, server_handshake
 from .store import Peer, Store
@@ -111,6 +112,7 @@ class Daemon:
         self.store = store
         self.offers = transfers.Offers(offers_path)
         self.gestures = Gestures(os.path.join(store.dir, "gestures.json"))
+        self.settings = Settings(os.path.join(store.dir, "settings.json"))
         self.clip = clipboard or Clipboard(self._on_local_clip)
         self.clip_seq = 0
         self.clip_offer = None          # (cid, text) last local copy, for the PC to pull
@@ -255,7 +257,8 @@ class Daemon:
         now = time.monotonic()
         if now < self.pair_locked_until:
             return False
-        return not self.store.peers or now < self.pair_open_until
+        auto = not self.store.peers and not self.settings.locked   # first-time setup
+        return auto or now < self.pair_open_until
 
     def connected_peers(self):
         return [p for p, sid in self.current.items() if sid in self.sessions]
@@ -665,7 +668,7 @@ class Daemon:
         elif t == "clip":
             text = obj.get("text")
             if self.share == "on" and peer == self.share_peer and isinstance(text, str) \
-                    and len(text.encode()) <= CLIP_INLINE * 4:
+                    and len(text.encode()) <= CLIP_INLINE * 4 and self.allowed(peer, "clipboard"):
                 self.clip.set(text)
         elif t == "gesture":
             self._gesture(peer, obj.get("g"))
@@ -688,7 +691,19 @@ class Daemon:
         self._ensure_tick()
         return {"ok": True, "share": self.share}
 
+    def allowed(self, peer, perm):
+        return self.settings.allowed(peer, perm)
+
     def start_share(self, peer):
+        if not self.allowed(peer, "input"):
+            p = self.store.peers.get(peer)
+            log.info("sharing refused: %s may not use its keyboard and mouse here", p.name if p else "?")
+            self.share = "off"
+            self.send_ctrl(peer, {"t": "share_stop"})
+            self._emit({"event": "notice", "text": "%s is not allowed to share its keyboard and mouse "
+                        "(PiLink Settings)" % (p.name if p else "This PC")})
+            self._broadcast_status()
+            return
         try:
             sink = self.sink_factory()
         except OSError as e:
@@ -733,6 +748,9 @@ class Daemon:
 
     def _on_input(self, peer, inner):
         if self.share != "on" or peer != self.share_peer or not self.injector:
+            return
+        if not self.allowed(peer, "input"):          # switched off in Settings while sharing
+            self.stop_share()
             return
         st = wire.InputState.unpack(inner)
         if st is None:
@@ -806,7 +824,8 @@ class Daemon:
                 "share_peer": self.store.peers[self.share_peer].name
                 if self.share_peer in self.store.peers else None,
                 "peers": peers, "dry_run": self.dry_run,
-                "files_waiting": len(self.offers.items), "clipboard": self.clip.available}
+                "files_waiting": len(self.offers.items), "clipboard": self.clip.available,
+                "settings_locked": self.settings.locked}
 
     def _emit(self, obj):
         line = (json.dumps(obj) + "\n").encode()
@@ -820,8 +839,13 @@ class Daemon:
         if self.watchers:
             self._emit(dict(self.status(), event="status"))
 
+    LOCKED_CMDS = ("pair", "reset", "remove")
+
     def command(self, req, writer=None):
         cmd = req.get("cmd")
+        if cmd in self.LOCKED_CMDS and self.settings.locked and \
+                not self.settings.check_password(req.get("password")):
+            return {"ok": False, "error": "locked", "locked": True}
         if cmd == "status":
             return dict(self.status(), ok=True)
         if cmd == "watch":
@@ -879,7 +903,7 @@ class Daemon:
 
     def _on_local_clip(self, text):
         peer = self.share_peer
-        if self.share != "on" or peer not in self.current:
+        if self.share != "on" or peer not in self.current or not self.allowed(peer, "clipboard"):
             return
         self.clip_seq += 1
         cid = "%s:%d" % (self.boot[:8], self.clip_seq)
@@ -891,12 +915,15 @@ class Daemon:
             self.send_ctrl(peer, {"t": "clip", "cid": cid, "len": len(data)})
 
     def _gesture(self, peer, name):
+        if not self.allowed(peer, "gestures"):
+            return
         sharing = self.share == "on" and peer == self.share_peer
         act = self.gestures.action(name, sharing)
         if not act:
             return
         if "run" in act:
-            Gestures.run(act)
+            if self.allowed(peer, "commands"):
+                Gestures.run(act)
             return
         inj = self.injector if sharing else None
         if not inj:
@@ -927,7 +954,7 @@ class Daemon:
             for o in added:
                 self.offers.remove(o["id"])
             return {"ok": False, "error": str(e)}
-        peers = self.connected_peers()
+        peers = [p for p in self.connected_peers() if self.allowed(p, "files_out")]
         for peer in peers:
             for o in added:
                 self.send_ctrl(peer, {"t": "file_offer", "fid": o["id"], "name": o["name"], "size": o["size"]})
@@ -937,6 +964,7 @@ class Daemon:
     def _offer_files(self, peers):
         self._last_offer_round = time.monotonic()
         self.offers.prune()
+        peers = [p for p in peers if self.allowed(p, "files_out")]
         for o in list(self.offers.items.values()):
             for peer in peers:
                 self.send_ctrl(peer, {"t": "file_offer", "fid": o["id"], "name": o["name"], "size": o["size"]})
@@ -976,6 +1004,11 @@ class Daemon:
             req = await ch.recv_json()
             op = req.get("op")
             sharing = self.share == "on" and peer == self.share_peer
+            need = {"clip_pull": "clipboard", "clip_push": "clipboard", "file_pull": "files_out",
+                    "file_push": "files_in"}.get(op)
+            if need and not self.allowed(peer, need):
+                await ch.send_json({"ok": False, "error": "not allowed"})
+                return
             if op == "clip_pull":
                 offer = self.clip_offer
                 if sharing and offer and req.get("cid") == offer[0]:
@@ -1024,7 +1057,8 @@ class Daemon:
         if not isinstance(size, int) or size < 0:
             await ch.send_json({"ok": False, "error": "bad size"})
             return
-        directory = self._download_dir or transfers.download_dir()
+        directory = self._download_dir or self.settings.download_dir() or transfers.download_dir()
+        os.makedirs(directory, exist_ok=True)
         st = os.statvfs(directory)
         if size > st.f_bavail * st.f_frsize - FREE_SPACE_MARGIN:
             await ch.send_json({"ok": False, "error": "not enough space"})
@@ -1070,6 +1104,10 @@ class Daemon:
         if self.share_peer == peer:
             self.stop_share(notify_peer=True)
         self.store.remove_peer(peer)
+        try:
+            self.settings.forget_peer(peer)
+        except OSError:
+            pass
         for sid in [k for k, s in self.sessions.items() if s.peer == peer]:
             del self.sessions[sid]
         self.current.pop(peer, None)

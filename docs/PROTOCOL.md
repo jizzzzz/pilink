@@ -409,6 +409,19 @@ and close the connection when it's done.
     time.
 - **Win+Alt+M on the laptop** sends `monitor_toggle`, as before.
 
+### 7.5 Per-PC permissions (receiver policy)
+
+The receiver may restrict each paired PC (PiLink Settings, `settings.json`): `input`,
+`clipboard`, `files_in` (PC to receiver), `files_out` (receiver to PC), `gestures`, `commands`
+(gestures whose action runs a program). Everything is allowed by default. Effects on the wire:
+
+- `input` off: sharing is refused with `share_stop`; if switched off while sharing, the receiver
+  stops sharing on the next input packet.
+- `clipboard` / `files_in` / `files_out` off: the stream reply is `{"ok": false, "error":
+  "not allowed"}`; `clip` and `file_offer` control messages are not sent to that PC and its `clip`
+  messages are ignored.
+- `gestures` / `commands` off: the gesture is ignored.
+
 ## 8. Timers at a glance
 
 | Item | Value |

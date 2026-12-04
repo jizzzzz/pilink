@@ -14,8 +14,12 @@ if systemctl --user cat pilink.service >/dev/null 2>&1; then
     systemctl --user daemon-reload
 fi
 pkill -u "$(id -u)" -f 'python3 -m pilink daemon' 2>/dev/null || true
+pkill -u "$(id -u)" -f 'python3 -m pilink tray' 2>/dev/null || true
 rm -f "$CONF/autostart/pilink.desktop" "$HOME/.local/bin/pilink" \
-      "${XDG_DATA_HOME:-$HOME/.local/share}/file-manager/actions/pilink-send.desktop"
+      "${XDG_DATA_HOME:-$HOME/.local/share}/file-manager/actions/pilink-send.desktop" \
+      "$CONF/autostart/pilink-tray.desktop" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/applications/pilink.desktop" \
+      "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/pilink.svg"
 rm -rf "$PREFIX"
 [ "$PURGE" = 1 ] && rm -rf "$CONF/pilink"
 

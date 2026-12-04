@@ -23,10 +23,14 @@ by following the protocol doc and checking against the published test vectors.
 - **No lost or stuck keys on Wi-Fi.** Every input packet repeats the recent key events and carries
   the full set of keys held down. Everything is released if the PC goes quiet.
 - **Clipboard sync while sharing** (text, Wayland; X11 receive only), **files in both directions**
-  (*Send to PC* in the panel menu, the file manager or `pilink send`), and **touchpad gestures**
+  (*Send to PC* in the tray menu, the file manager or `pilink send`), and **touchpad gestures**
   mapped to local actions in `~/.config/pilink/gestures.json`.
-- **Panel button** (`pilink.panel`, GTK 3) with a share/stop click, a menu and an optional GPIO
-  push button.
+- **System tray icon** on any desktop with a tray (Raspberry Pi OS, KDE, Xfce, LXQt, Cinnamon, MATE,
+  Budgie, waybar; GNOME with the AppIndicator extension): click to share or stop, right-click for
+  Pair a PC, Send files, received files and paired devices. Started at login. **PiLink** in the app
+  menu starts it, opens pairing when no PC is paired yet, or shows how it is connected.
+  An optional GPIO push button toggles sharing too. Panels that host GTK widgets can embed
+  `pilink.panel.PanelButton` instead.
 - **Light.** One Python process with no polling loop. It wakes only for packets. Its only
   dependencies are `python3` and `python3-cryptography` (plus `python3-gi` for the pairing window).
 
@@ -68,6 +72,7 @@ Three wrong codes lock pairing for a minute.
 pilink status          pairing state, sharing, paired devices
 pilink share | stop    ask the PC to share its keyboard and mouse / stop
 pilink toggle          for a panel button or hotkey
+pilink tray            the system tray icon (started at login; --open = what the app menu does)
 pilink pair            pair another PC
 pilink remove <id>     unpair (the first characters of the id are enough)
 pilink send FILE...    offer files to the connected PC
@@ -81,8 +86,8 @@ edge on the side where this machine sits.
 
 - Everything uses **port 4260** on the receiver: UDP for discovery, pairing and input, and TCP for
   clipboard and file data. The PC needs no open ports.
-- If a firewall is on, allow it: `sudo ufw allow 4260/udp` or
-  `sudo firewall-cmd --permanent --add-port=4260/udp && sudo firewall-cmd --reload`.
+- If a firewall is on, allow it: `sudo ufw allow 4260` (UDP and TCP) or
+  `sudo firewall-cmd --permanent --add-port=4260/udp --add-port=4260/tcp && sudo firewall-cmd --reload`.
 
 ## Files
 
@@ -111,15 +116,16 @@ python3 tools/gen_vectors.py              # regenerate docs/test-vectors.json
 | `pilink/injector.py`, `pilink/uinput.py` | input injection |
 | `pilink/client.py` | reference PC side, used by the tests |
 | `pilink/prompt.py` | GTK pairing window |
-| `pilink/panel.py` | GTK panel button |
+| `pilink/tray.py` | system tray icon (StatusNotifierItem + dbusmenu over D-Bus) |
+| `pilink/panel.py` | GTK panel button for panels that embed widgets; GPIO button |
 | `pilink/stream.py` | encrypted TCP channel for clipboard and files |
 | `pilink/desktop.py`, `pilink/transfers.py`, `pilink/gestures.py` | clipboard, file offers, gestures |
 
 ## Status
 
-Version 0.1: discovery, pairing, the secure session, input, clipboard, files, gestures and the
-GTK panel button are done and tested. Still to come: a StatusNotifier tray icon for desktops whose
-panel cannot host a GTK widget.
+Version 0.1: discovery, pairing, the secure session, input, clipboard, files, gestures, the system
+tray icon and the app-menu entry are done and tested. Desktops without any tray (plain GNOME)
+still have the app-menu entry and the `pilink` command.
 
 ## License
 
