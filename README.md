@@ -1,11 +1,14 @@
 # PiLink
 
+[![license: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+
 Use your PC's keyboard and mouse on a Raspberry Pi, or any other Linux machine, over the local
 network. It works with no fixed IP addresses, needs no router setup, and every packet is encrypted.
 
-This repository is the **Linux receiver**. The PC side is a separate companion app that speaks the
-same open protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)). Anyone can write a compatible client
-by following the protocol doc and checking against the published test vectors.
+This repository is the **Linux receiver**. The PC side is [PiRemote](https://github.com/jizzzzz/PiRemote),
+a separate companion app that speaks the same open protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
+Anyone can write a compatible client by following the protocol doc and checking against the
+published test vectors.
 
 ## Features
 
