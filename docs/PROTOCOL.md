@@ -317,10 +317,97 @@ Convert from the low-level hook's scan code:
 - Ignore the fake shift / Ctrl events Windows injects around AltGr and extended keys (for example
   the `LLKHF_INJECTED` flag, and the fake `0x2A` / `0x1D` scan codes).
 
-## 7. Not in this phase
+## 7. Clipboard, files and gestures
 
-Clipboard sharing and *Send to PC* file transfer will move onto the PiLink channel in a later spec.
-Until then, keep using the existing HTTP endpoints for them. Don't build them on PiLink yet.
+### 7.1 Stream channel (TCP, same port 4260)
+
+Data too big for one datagram uses an encrypted **TCP connection to the Pi's port 4260**. The PC
+always opens it, so it still needs no inbound firewall rule. Use **one request per connection**,
+and close the connection when it's done.
+
+- **Framing:** every frame is a `u32` big-endian length followed by that many bytes.
+- **Handshake:** the same as 5.1, but with its own labels and key info. Frames 1 and 2 are
+  plaintext `"PL1" 0x01 JSON`:
+  ```
+  ST1  PC→Pi  {"t":"st_init","from":<PC id>,"to":<Pi id>,"eph":..,"n":<16>,"sig":..}
+              sig = Ed25519_sign(id_priv_pc, "PILINK-ST1-INIT" || pc_id || pi_id || eph_pc || n_pc)
+  ST2  Pi→PC  {"t":"st_resp","from":<Pi id>,"eph":..,"n":..,"sid":<8>,"sig":..}
+              sig = Ed25519_sign(id_priv_pi, "PILINK-ST1-RESP" || H(init_signed_bytes) || pi_id || eph_pi || n_pi || sid)
+  okm = HKDF-SHA256(ikm=X25519(eph,eph), salt=n_pc || n_pi,
+                    info="PILINK stream v1" || pc_id || pi_id || sid, length=64)
+  k_pc2pi = okm[0:32]
+  k_pi2pc = okm[32:64]
+  ```
+  Verify ST2's signature. An unpaired PC or a bad signature gets the connection closed with no
+  reply.
+- **Encrypted frames, after the handshake:**
+  - ChaCha20-Poly1305 with the direction key.
+  - nonce = 4 zero bytes || `u64` counter. The counter starts at 0 for each direction and goes up
+    by 1 per frame.
+  - No AAD.
+  - Plaintext = 1 kind byte + payload. Kinds: `0x01` JSON, `0x02` data (up to 64 KiB), `0x03` end
+    of data.
+- **Limits:** the Pi gives up after 10 s in the handshake and 30 s between frames, and accepts at
+  most 4 streams at once.
+- **Requests**, each a JSON frame from the PC:
+
+| Request | Pi answers |
+|---|---|
+| `{"op":"clip_pull","cid":"<cid>"}` | `{"ok":true,"len":N}`, then data frames and end. Or `{"ok":false,"error":"gone"}` (a newer copy replaced it, or sharing is off): ignore it. |
+| `{"op":"clip_push","len":N}` | `{"ok":true}`. Then the PC sends data frames and end, and the Pi answers `{"ok":true}`. Only while sharing with this PC; at most 1 MiB of UTF-8. |
+| `{"op":"file_pull","fid":"<fid>"}` | `{"ok":true,"name":..,"size":N}`, then data frames and end. Or `{"ok":false,"error":"gone"}`. |
+| `{"op":"file_push","name":"..","size":N}` | `{"ok":true}` or `{"ok":false,"error":"not enough space"\|"bad size"}`. Then the PC sends exactly `size` bytes as data frames and end, and the Pi answers `{"ok":true,"saved_as":"name.ext"}`. |
+
+### 7.2 Clipboard (text only, only while sharing with this PC)
+
+- **Pi → PC:** control `{"t":"clip","cid":..,"text":".."}` when the text is at most 700 bytes of
+  UTF-8. Otherwise `{"t":"clip","cid":..,"len":N}`, and the PC fetches it with `clip_pull`. Put the
+  text on the Windows clipboard.
+- **PC → Pi:** watch the Windows clipboard (`AddClipboardFormatListener`, `CF_UNICODETEXT`).
+  - At most 700 bytes: send control `{"t":"clip","cid":"pc:<n>","text":".."}`.
+  - Larger, up to 1 MiB: use the `clip_push` stream.
+  - Bigger copies stay local.
+- **Never echo back** text you just received from the Pi. The Pi doesn't echo either.
+- Sync only copies made **after** sharing starts. Stop syncing as soon as sharing stops.
+
+### 7.3 Files
+
+- **Pi → PC ("Send to PC" on the Pi):**
+  1. The Pi sends control `{"t":"file_offer","fid":"<32 hex>","name":..,"size":N}`. It repeats the
+     offer every 30 s and after each reconnect until it gets a result, so remove duplicates by
+     `fid`.
+  2. Ask the user: *Save <name> (<size>) from <Pi name>?*
+  3. On yes: send control `{"t":"file_result","fid":..,"status":"accepted"}`, then use
+     `file_pull`.
+  4. Save into Downloads with a unique name.
+  5. Send `{"t":"file_result","fid":..,"status":"done","saved_as":".."}`.
+
+  Other outcomes:
+  - Declined: `"status":"declined"`.
+  - Error: `"status":"failed","detail":".."`.
+  - Pi→PC `{"t":"file_cancel","fid":..}` means another PC took the file: drop the prompt.
+- **PC → Pi:** add a tray item *Send files to <Pi name>…* and, if you can, an Explorer *Send to*
+  entry. For each file, open one `file_push` stream.
+  - The Pi saves to `~/Downloads/PiLink` and shows a notification. It cleans the name and makes it
+    unique.
+  - Sharing doesn't need to be on, but the PC does need a live session.
+- Offers and results are ordinary control messages: their own `"id"`, an ack, and retransmission
+  (5.4). The file's identifier is `fid`, never `id`.
+
+### 7.4 Gestures and touchpad scrolling
+
+- **Two-finger scrolling:** add it to the input packet's wheel totals (6.2) in 1/120-notch units.
+  The old Pi-side settings now live on the PC:
+  - 14 units per mm of finger travel;
+  - natural direction on by default (fingers up = content up = wheel negative).
+- **Gestures:** control `{"t":"gesture","g":"<name>"}`.
+  - Names: `swipe3_up`, `swipe3_down`, `swipe3_left`, `swipe3_right`, `swipe4_up`, `swipe4_down`,
+    `swipe4_left`, `swipe4_right`, `tap3`, `pinch_in`, `pinch_out`, `monitor_pi`, `monitor_other`,
+    `monitor_toggle`. A name is 1–24 characters of `[a-z0-9_]`.
+  - The Pi decides what each name does, from its own settings file. It ignores unknown names, and
+    most gestures while sharing is off. `monitor_*` (switching the LG monitor's input) works at any
+    time.
+- **Win+Alt+M on the laptop** sends `monitor_toggle`, as before.
 
 ## 8. Timers at a glance
 
@@ -335,3 +422,6 @@ Until then, keep using the existing HTTP endpoints for them. Don't build them on
 | Control retransmit | every 500 ms, up to 10 times |
 | Input keepalive while active / Pi releases everything after | 250 ms / 3 s |
 | Mouse packet rate cap | 250 per second |
+| Stream: handshake / idle timeout / max parallel | 10 s / 30 s / 4 |
+| File offer repeat (Pi) | every 30 s and after each reconnect, until a result |
+| Clipboard inline limit / maximum | 700 bytes / 1 MiB of UTF-8 |

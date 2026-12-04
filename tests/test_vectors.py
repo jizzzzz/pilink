@@ -29,6 +29,20 @@ class Vectors(unittest.TestCase):
         self.assertTrue(crypto.ed_verify(bytes.fromhex(v["identity"]["pc_id_pub"]), bytes.fromhex(hs["init_sig"]),
                                          bytes.fromhex(hs["init_signed_bytes"])))
 
+    def test_stream_vectors_open_with_real_channel_code(self):
+        import struct
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+        from pilink.stream import st_keys
+        with open(os.path.join(ROOT, "docs", "test-vectors.json")) as f:
+            v = json.load(f)
+        st = v["stream"]
+        wire = bytes.fromhex(st["frame0_on_wire"])
+        n = struct.unpack(">I", wire[:4])[0]
+        pt = ChaCha20Poly1305(bytes.fromhex(st["k_pc2pi"])).decrypt(b"\0" * 12, wire[4:4 + n], None)
+        self.assertEqual(pt.hex(), st["frame0_plaintext"])
+        self.assertTrue(crypto.ed_verify(bytes.fromhex(v["identity"]["pi_id_pub"]), bytes.fromhex(st["resp_sig"]),
+                                         bytes.fromhex(st["resp_signed_bytes"])))
+
 
 if __name__ == "__main__":
     unittest.main()

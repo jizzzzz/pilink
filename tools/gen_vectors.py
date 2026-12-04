@@ -7,6 +7,9 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from pilink import crypto, wire  # noqa: E402
 from pilink.wire import InputState  # noqa: E402
+from pilink.stream import st_init_bytes, st_keys, st_resp_bytes  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305  # noqa: E402
+import struct  # noqa: E402
 
 
 def key(n):
@@ -39,6 +42,15 @@ def build():
     input1 = sess.seal(inp.pack())
     ctrl2 = sess.seal(wire.control({"t": "share_accept", "id": 1}))
 
+    st_eph_pc, st_eph_pi = crypto.x_from_bytes(key(0x5A)), crypto.x_from_bytes(key(0x6A))
+    st_n_pc, st_n_pi, st_sid = bytes([0x7A]) * 16, bytes([0x8A]) * 16, bytes([0x9A]) * 8
+    st_init = st_init_bytes(pc_id, pi_id, crypto.pub_bytes(st_eph_pc), st_n_pc)
+    st_resp = st_resp_bytes(st_init, pi_id, crypto.pub_bytes(st_eph_pi), st_n_pi, st_sid)
+    st_shared = crypto.x25519(st_eph_pc, crypto.pub_bytes(st_eph_pi))
+    st_pc2pi, st_pi2pc = st_keys(st_shared, st_n_pc, st_n_pi, pc_id, pi_id, st_sid)
+    req = b"\x01" + b'{"op":"clip_pull","cid":"x:1"}'
+    frame0 = ChaCha20Poly1305(st_pc2pi).encrypt(b"\0" * 4 + struct.pack(">Q", 0), req, None)
+
     h = bytes.hex
     out = {
         "note": "All binary values are lowercase hex here (Base64 on the wire). Keys are raw 32-byte forms.",
@@ -66,6 +78,15 @@ def build():
             "init_signed_bytes": h(init), "init_sig": h(pc_id_priv.sign(init)),
             "resp_signed_bytes": h(resp), "resp_sig": h(pi_id_priv.sign(resp)),
             "shared": h(hs_shared), "k_pc2pi": h(k_pc2pi), "k_pi2pc": h(k_pi2pc),
+        },
+        "stream": {
+            "st_pc_x25519_private": h(key(0x5A)), "st_pi_x25519_private": h(key(0x6A)),
+            "n_pc": h(st_n_pc), "n_pi": h(st_n_pi), "sid": h(st_sid),
+            "init_signed_bytes": h(st_init), "init_sig": h(pc_id_priv.sign(st_init)),
+            "resp_signed_bytes": h(st_resp), "resp_sig": h(pi_id_priv.sign(st_resp)),
+            "k_pc2pi": h(st_pc2pi), "k_pi2pc": h(st_pi2pc),
+            "frame0_plaintext": h(req),
+            "frame0_on_wire": h(struct.pack(">I", len(frame0)) + frame0),
         },
         "packets": {
             "input_plaintext": h(inp.pack()),

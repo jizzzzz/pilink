@@ -22,6 +22,11 @@ by following the protocol doc and checking against the published test vectors.
   Wayland (any compositor), X11 and the console.
 - **No lost or stuck keys on Wi-Fi.** Every input packet repeats the recent key events and carries
   the full set of keys held down. Everything is released if the PC goes quiet.
+- **Clipboard sync while sharing** (text, Wayland; X11 receive only), **files in both directions**
+  (*Send to PC* in the panel menu, the file manager or `pilink send`), and **touchpad gestures**
+  mapped to local actions in `~/.config/pilink/gestures.json`.
+- **Panel button** (`pilink.panel`, GTK 3) with a share/stop click, a menu and an optional GPIO
+  push button.
 - **Light.** One Python process with no polling loop. It wakes only for packets. Its only
   dependencies are `python3` and `python3-cryptography` (plus `python3-gi` for the pairing window).
 
@@ -65,6 +70,8 @@ pilink share | stop    ask the PC to share its keyboard and mouse / stop
 pilink toggle          for a panel button or hotkey
 pilink pair            pair another PC
 pilink remove <id>     unpair (the first characters of the id are enough)
+pilink send FILE...    offer files to the connected PC
+pilink reset           forget all PCs and start setup again (--identity: also a new key)
 ```
 
 When you start sharing, the PC asks *Allow?*. After that, move the PC's pointer past the screen
@@ -72,7 +79,8 @@ edge on the side where this machine sits.
 
 ## Network
 
-- Everything uses **UDP port 4260** on the receiver. The PC needs no open ports.
+- Everything uses **port 4260** on the receiver: UDP for discovery, pairing and input, and TCP for
+  clipboard and file data. The PC needs no open ports.
 - If a firewall is on, allow it: `sudo ufw allow 4260/udp` or
   `sudo firewall-cmd --permanent --add-port=4260/udp && sudo firewall-cmd --reload`.
 
@@ -103,13 +111,15 @@ python3 tools/gen_vectors.py              # regenerate docs/test-vectors.json
 | `pilink/injector.py`, `pilink/uinput.py` | input injection |
 | `pilink/client.py` | reference PC side, used by the tests |
 | `pilink/prompt.py` | GTK pairing window |
+| `pilink/panel.py` | GTK panel button |
+| `pilink/stream.py` | encrypted TCP channel for clipboard and files |
+| `pilink/desktop.py`, `pilink/transfers.py`, `pilink/gestures.py` | clipboard, file offers, gestures |
 
 ## Status
 
-Version 0.1: discovery, pairing, the secure session and input are done and tested. Still to come:
-
-- a tray icon for desktops other than Raspberry Pi OS;
-- clipboard and file transfer over the PiLink channel.
+Version 0.1: discovery, pairing, the secure session, input, clipboard, files, gestures and the
+GTK panel button are done and tested. Still to come: a StatusNotifier tray icon for desktops whose
+panel cannot host a GTK widget.
 
 ## License
 
