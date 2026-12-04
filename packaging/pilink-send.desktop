@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Action
+Enabled=true
+Name=Send to PC
+Icon=document-send
+Profiles=send;
+
+[X-Action-Profile send]
+Name=Send to PC
+MimeTypes=all/allfiles;
+SelectionCount=>0
+Schemes=file;
+Exec=@BIN@ send %F

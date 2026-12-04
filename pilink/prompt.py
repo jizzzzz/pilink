@@ -89,9 +89,13 @@ class Prompt(Gtk.Window):
     def handle(self, ev):
         kind = ev.get("event")
         if kind == "status" and not ev.get("pairing") and self.stage is None:
-            if ev.get("ok") is not None:          # first reply: nothing to show yet
+            if not ev.get("pairing_open"):
+                self.title.set_text("Pairing closed")
+                self.hint.set_text("No PC asked to pair in time. Right-click the PiLink button > Pair a PC to try again.")
+                GLib.timeout_add_seconds(3, Gtk.main_quit)
+            elif ev.get("ok") is not None:        # first reply: nothing to show yet
                 self.title.set_text("Waiting for a PC…")
-                self.hint.set_text("On the PC open PiRemote > Find devices > Pair.")
+                self.hint.set_text("On the PC: Find devices > Pair, next to %s." % ev.get("name", "this machine"))
             return
         if kind != "pair":
             return

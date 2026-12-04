@@ -93,6 +93,8 @@ def main(argv=None):
     sub.add_parser("stop", help="stop sharing")
     sub.add_parser("toggle", help="share / stop (for a panel button or hotkey)")
     sub.add_parser("devices", help="list paired devices")
+    sd = sub.add_parser("send", help="offer files to the connected PC (Send to PC)")
+    sd.add_argument("files", nargs="+")
     r = sub.add_parser("remove", help="unpair a device")
     r.add_argument("id", help="device id (the first characters are enough)")
     rs = sub.add_parser("reset", help="forget all paired PCs and start setup from the beginning")
@@ -124,7 +126,14 @@ def main(argv=None):
         print("Forgot: %s" % (", ".join(resp.get("removed") or []) or "nothing"))
         print("Pairing is open: on the PC choose Find devices > Pair.")
         return 0
-    if args.cmd == "remove":
+    if args.cmd == "send":
+        import os
+        _s, _f, resp = request({"cmd": "send", "paths": [os.path.abspath(p) for p in args.files]})
+        if resp.get("ok"):
+            print("Offered %d file(s) to the PC%s." % (resp["queued"], "" if resp["connected"]
+                  else "; no PC is connected now, it will be offered when one connects"))
+            return 0
+    elif args.cmd == "remove":
         _s, _f, resp = request({"cmd": "remove", "id": args.id})
     else:
         _s, _f, resp = request({"cmd": args.cmd})

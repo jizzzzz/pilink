@@ -15,8 +15,11 @@ import subprocess
 import sys
 import time
 
-from . import crypto, screen, wire
+from . import crypto, screen, transfers, wire
+from .desktop import CLIP_MAX, Clipboard, notify
+from .gestures import Gestures
 from .injector import Injector, LogSink, UinputSink
+from .stream import CHUNK, StreamError, server_handshake
 from .store import Peer, Store
 from .wire import b64d, b64e, clean_name, pack_json
 
@@ -37,6 +40,10 @@ INPUT_SILENCE = 3
 SHARE_REQUEST_TIMEOUT = 60
 SHARE_LOST_OFF = 30
 SCREEN_CACHE = 30
+CLIP_INLINE = 700          # bytes of UTF-8 sent inside a control message; more goes by stream
+OFFER_REPEAT = 30          # s between repeated file offers
+MAX_STREAMS = 4
+FREE_SPACE_MARGIN = 100 * 1024 * 1024
 
 
 def runtime_socket_path():
@@ -100,13 +107,23 @@ class Pairing:
 
 class Daemon:
     def __init__(self, store, port=PORT, host="::", dry_run=False, launch_ui=True, sock_path=None,
-                 sink_factory=None):
+                 sink_factory=None, offers_path=None, download_dir=None, clipboard=None, flag_path=None):
         self.store = store
+        self.offers = transfers.Offers(offers_path)
+        self.gestures = Gestures(os.path.join(store.dir, "gestures.json"))
+        self.clip = clipboard or Clipboard(self._on_local_clip)
+        self.clip_seq = 0
+        self.clip_offer = None          # (cid, text) last local copy, for the PC to pull
+        self._download_dir = download_dir
+        self.streams = 0
+        self._last_offer_round = 0.0
+        self._stream_rate = RateLimit(5, 10)
         self.sink_factory = sink_factory or (LogSink if dry_run else UinputSink)
         self.port, self.host = port, host
         self.dry_run = dry_run
         self.launch_ui = launch_ui
         self.sock_path = sock_path or runtime_socket_path()
+        self._flag = flag_path or os.path.join(os.path.dirname(self.sock_path), "pilink.sharing")
         self.loop = None
         self.transport = None
         self.sessions = {}
@@ -150,12 +167,28 @@ class Daemon:
         s.setblocking(False)
         return s
 
+    def _make_tcp_socket(self):
+        try:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((self.host, self.port))
+        except OSError:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0" if self.host == "::" else self.host, self.port))
+        s.listen(8)
+        s.setblocking(False)
+        return s
+
     async def start(self):
         self.loop = asyncio.get_running_loop()
         sock = self._make_socket()
         self.port = sock.getsockname()[1]
         self.transport, _ = await self.loop.create_datagram_endpoint(lambda: _Proto(self), sock=sock)
+        self.tcp_server = await asyncio.start_server(self._stream_client, sock=self._make_tcp_socket())
         await self._start_control()
+        self._set_flag(False)
         log.info("PiLink %s (%s) listening on UDP %d%s", self.store.name, self.store.id.hex()[:8],
                  self.port, " [dry-run]" if self.dry_run else "")
         if not self.store.peers:
@@ -195,8 +228,12 @@ class Daemon:
         if self.injector:
             self.injector.close()
             self.injector = None
+        self.clip.stop()
+        self._set_flag(False)
         if self.transport:
             self.transport.close()
+        if getattr(self, "tcp_server", None):
+            self.tcp_server.close()
         if getattr(self, "ctl_server", None):
             self.ctl_server.close()
         try:
@@ -548,6 +585,7 @@ class Daemon:
         self.send_ctrl(peer, {"t": "screen", "w": w, "h": h})
         if self.share == "requesting":
             self.send_ctrl(peer, {"t": "share_request"})
+        self._offer_files([peer])
         if fresh:
             self._broadcast_status()
 
@@ -624,6 +662,15 @@ class Daemon:
         elif t == "share_stop":
             if self.share == "requesting" or (self.share == "on" and self.share_peer == peer):
                 self.stop_share(notify_peer=False)
+        elif t == "clip":
+            text = obj.get("text")
+            if self.share == "on" and peer == self.share_peer and isinstance(text, str) \
+                    and len(text.encode()) <= CLIP_INLINE * 4:
+                self.clip.set(text)
+        elif t == "gesture":
+            self._gesture(peer, obj.get("g"))
+        elif t == "file_result":
+            self._file_result(peer, obj)
 
     # sharing -------------------------------------------------------------
 
@@ -655,6 +702,8 @@ class Daemon:
         self.injector.reset_stream(self.peer_info.get(peer, {}).get("boot"))
         self.share, self.share_peer = "on", peer
         self.share_lost_since = None
+        self._set_flag(True)
+        self.clip.start()
         self.last_input = time.monotonic()
         self.silence_released = True
         p = self.store.peers.get(peer)
@@ -672,6 +721,9 @@ class Daemon:
             self.injector.close()
             self.injector = None
         self.share, self.share_peer = "off", None
+        self._set_flag(False)
+        self.clip.stop()
+        self.clip_offer = None
         for peer in self.connected_peers():
             if notify_peer and (peer == was or was is None):
                 self.send_ctrl(peer, {"t": "share_stop"})
@@ -727,6 +779,8 @@ class Daemon:
         if self.pair_open_until and now >= self.pair_open_until and not self.pairing:
             self.pair_open_until = 0.0
             changed = True
+        if self.offers.items and self.current and now - self._last_offer_round > OFFER_REPEAT:
+            self._offer_files(self.connected_peers())
         if changed:
             self._broadcast_status()
         if self.sessions or self.pairing or self.share != "off" or self.pair_open_until \
@@ -751,7 +805,8 @@ class Daemon:
                 "share": self.share,
                 "share_peer": self.store.peers[self.share_peer].name
                 if self.share_peer in self.store.peers else None,
-                "peers": peers, "dry_run": self.dry_run}
+                "peers": peers, "dry_run": self.dry_run,
+                "files_waiting": len(self.offers.items), "clipboard": self.clip.available}
 
     def _emit(self, obj):
         line = (json.dumps(obj) + "\n").encode()
@@ -797,6 +852,8 @@ class Daemon:
                 return self.request_share()
             self.stop_share()
             return {"ok": True, "share": "off"}
+        if cmd == "send":
+            return self.send_files(req.get("paths"))
         if cmd == "reset":
             return self.reset(bool(req.get("identity")))
         if cmd == "remove":
@@ -806,6 +863,192 @@ class Daemon:
                 return {"ok": False, "error": "no single paired device matches that id"}
             return self.remove_peer(match[0])
         return {"ok": False, "error": "unknown command"}
+
+    # ---- sharing extras: flag file, clipboard, gestures, files ----------------------------
+
+    def _set_flag(self, on):
+        """$XDG_RUNTIME_DIR/pilink.sharing exists while sharing is on (for panels/dashboards)."""
+        try:
+            if on:
+                with open(self._flag, "w") as f:
+                    f.write("on\n")
+            elif os.path.exists(self._flag):
+                os.unlink(self._flag)
+        except OSError:
+            pass
+
+    def _on_local_clip(self, text):
+        peer = self.share_peer
+        if self.share != "on" or peer not in self.current:
+            return
+        self.clip_seq += 1
+        cid = "%s:%d" % (self.boot[:8], self.clip_seq)
+        self.clip_offer = (cid, text)
+        data = text.encode()
+        if len(data) <= CLIP_INLINE:
+            self.send_ctrl(peer, {"t": "clip", "cid": cid, "text": text})
+        else:
+            self.send_ctrl(peer, {"t": "clip", "cid": cid, "len": len(data)})
+
+    def _gesture(self, peer, name):
+        sharing = self.share == "on" and peer == self.share_peer
+        act = self.gestures.action(name, sharing)
+        if not act:
+            return
+        if "run" in act:
+            Gestures.run(act)
+            return
+        inj = self.injector if sharing else None
+        if not inj:
+            return
+        release = None
+        if "keys" in act and isinstance(act["keys"], list):
+            from .gestures import key_code
+            codes = [c for c in (key_code(k) for k in act["keys"][:6]) if c]
+            if codes:
+                release = inj.press_combo(codes)
+        elif act.get("click") in ("left", "right", "middle"):
+            from . import uinput
+            release = inj.press_button({"left": uinput.BTN_LEFT, "right": uinput.BTN_RIGHT,
+                                        "middle": uinput.BTN_MIDDLE}[act["click"]])
+        elif act.get("zoom") in (1, -1):
+            release = inj.zoom(act["zoom"])
+        if release:
+            self._later(0.02, release)
+
+    def send_files(self, paths):
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "error": "no files given"}
+        added = []
+        try:
+            for path in paths[:32]:
+                added.append(self.offers.add(str(path)))
+        except ValueError as e:
+            for o in added:
+                self.offers.remove(o["id"])
+            return {"ok": False, "error": str(e)}
+        peers = self.connected_peers()
+        for peer in peers:
+            for o in added:
+                self.send_ctrl(peer, {"t": "file_offer", "fid": o["id"], "name": o["name"], "size": o["size"]})
+        self._broadcast_status()
+        return {"ok": True, "queued": len(added), "connected": bool(peers)}
+
+    def _offer_files(self, peers):
+        self._last_offer_round = time.monotonic()
+        self.offers.prune()
+        for o in list(self.offers.items.values()):
+            for peer in peers:
+                self.send_ctrl(peer, {"t": "file_offer", "fid": o["id"], "name": o["name"], "size": o["size"]})
+
+    def _file_result(self, peer, obj):
+        oid, status = obj.get("fid"), obj.get("status")
+        o = self.offers.items.get(oid) if isinstance(oid, str) else None
+        if not o or status not in ("accepted", "done", "declined", "failed"):
+            return
+        if status == "accepted":
+            return
+        self.offers.remove(oid)
+        for other in self.connected_peers():
+            if other != peer:
+                self.send_ctrl(other, {"t": "file_cancel", "fid": oid})
+        pc = self.store.peers.get(peer)
+        who = pc.name if pc else "the PC"
+        if status == "done":
+            notify("Sent to %s" % who, o["name"])
+        elif status == "declined":
+            notify("%s declined the file" % who, o["name"])
+        else:
+            detail = obj.get("detail") if isinstance(obj.get("detail"), str) else ""
+            notify("Sending to %s failed" % who, ("%s: %s" % (o["name"], detail[:120])).rstrip(": "))
+        log.info("file %r: %s", o["name"], status)
+        self._broadcast_status()
+
+    async def _stream_client(self, reader, writer):
+        addr = writer.get_extra_info("peername") or ("?",)
+        if self.streams >= MAX_STREAMS or not self._stream_rate.allow(addr[0]):
+            writer.close()
+            return
+        self.streams += 1
+        try:
+            peer_rec, ch = await server_handshake(reader, writer, self.store)
+            peer = peer_rec.id
+            req = await ch.recv_json()
+            op = req.get("op")
+            sharing = self.share == "on" and peer == self.share_peer
+            if op == "clip_pull":
+                offer = self.clip_offer
+                if sharing and offer and req.get("cid") == offer[0]:
+                    data = offer[1].encode()
+                    await ch.send_json({"ok": True, "len": len(data)})
+                    await ch.send_data(data[i:i + CHUNK] for i in range(0, len(data), CHUNK))
+                else:
+                    await ch.send_json({"ok": False, "error": "gone"})
+            elif op == "clip_push":
+                if not sharing:
+                    await ch.send_json({"ok": False, "error": "not sharing"})
+                    return
+                await ch.send_json({"ok": True})
+                data = await ch.recv_data(CLIP_MAX)
+                try:
+                    self.clip.set(data.decode("utf-8"))
+                except UnicodeDecodeError:
+                    await ch.send_json({"ok": False, "error": "not UTF-8"})
+                    return
+                await ch.send_json({"ok": True})
+            elif op == "file_pull":
+                o = self.offers.valid(req.get("fid")) if isinstance(req.get("fid"), str) else None
+                if not o:
+                    await ch.send_json({"ok": False, "error": "gone"})
+                    return
+                await ch.send_json({"ok": True, "name": o["name"], "size": o["size"]})
+                with open(o["path"], "rb") as f:
+                    while True:
+                        chunk = await self.loop.run_in_executor(None, f.read, CHUNK)
+                        if not chunk:
+                            break
+                        await ch.send(0x02, chunk)
+                await ch.send(0x03)
+            elif op == "file_push":
+                await self._receive_file(peer, ch, req)
+            else:
+                await ch.send_json({"ok": False, "error": "unknown op"})
+        except (StreamError, asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError) as e:
+            log.debug("stream from %s ended: %s", addr[0], e)
+        finally:
+            self.streams -= 1
+            writer.close()
+
+    async def _receive_file(self, peer, ch, req):
+        size = req.get("size")
+        if not isinstance(size, int) or size < 0:
+            await ch.send_json({"ok": False, "error": "bad size"})
+            return
+        directory = self._download_dir or transfers.download_dir()
+        st = os.statvfs(directory)
+        if size > st.f_bavail * st.f_frsize - FREE_SPACE_MARGIN:
+            await ch.send_json({"ok": False, "error": "not enough space"})
+            return
+        name = transfers.safe_name(req.get("name"))
+        part = transfers.unique_path(directory, name + ".part")
+        await ch.send_json({"ok": True})
+        try:
+            with open(part, "wb") as f:
+                got = await ch.recv_data(size, sink=f.write)
+            if got != size:
+                raise StreamError("size mismatch")
+            path = transfers.unique_path(directory, name)
+            os.replace(part, path)
+        except BaseException:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
+            raise
+        pc = self.store.peers.get(peer)
+        notify("Received from %s" % (pc.name if pc else "PC"), os.path.basename(path))
+        log.info("received file %r", os.path.basename(path))
+        await ch.send_json({"ok": True, "saved_as": os.path.basename(path)})
 
     def reset(self, identity=False):
         """Forgets every paired PC (and optionally makes a new identity): back to first-time setup."""

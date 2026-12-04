@@ -140,7 +140,12 @@ else
     fi
 fi
 
-# 5. Hints -----------------------------------------------------------------------------------
+# 5. "Send to PC" in file managers that read file-manager actions (PCManFM, Caja)
+ACT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/file-manager/actions"
+mkdir -p "$ACT_DIR"
+sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-send.desktop" > "$ACT_DIR/pilink-send.desktop"
+
+# 6. Hints -----------------------------------------------------------------------------------
 if command -v ufw >/dev/null 2>&1 || command -v firewall-cmd >/dev/null 2>&1; then
     echo "  If a firewall is on, allow UDP 4260:"
     echo "    sudo ufw allow 4260/udp      or"

@@ -3,12 +3,14 @@
 Not the Windows app: it exists to test the Linux receiver end to end, to generate the published
 test vectors, and as readable reference code for anyone writing another client.
 """
+import asyncio
 import secrets
 import socket
 import time
 
 from . import crypto, wire
 from .store import Peer, Store
+from .stream import CHUNK, client_handshake
 from .wire import b64d, b64e, pack_json
 
 PORT = 4260
@@ -266,3 +268,30 @@ class Client:
                     return m
             self.poll(0.05)
         return None
+
+    # -------------------------------------------------------------- stream
+
+    def stream(self, req, send=None, recv_limit=0):
+        """One request on the encrypted TCP channel. Returns (reply, data, final)."""
+        return asyncio.run(self._stream(req, send, recv_limit))
+
+    async def _stream(self, req, send, recv_limit):
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        sock.settimeout(5)
+        sock.connect(self.pi_addr)
+        sock.setblocking(False)
+        reader, writer = await asyncio.open_connection(sock=sock)
+        try:
+            ch = await client_handshake(reader, writer, self.store, self.pi)
+            await ch.send_json(req)
+            reply = await ch.recv_json()
+            data = final = None
+            if reply.get("ok"):
+                if send is not None:
+                    await ch.send_data(send[i:i + CHUNK] for i in range(0, len(send), CHUNK))
+                    final = await ch.recv_json()
+                elif recv_limit:
+                    data = await ch.recv_data(recv_limit)
+            return reply, data, final
+        finally:
+            writer.close()

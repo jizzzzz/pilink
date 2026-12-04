@@ -16,12 +16,33 @@ from pilink.wire import InputState
 from test_units import Rec
 
 
+class FakeClip:
+    available = True
+
+    def __init__(self):
+        self.set_calls, self.running = [], False
+
+    def set(self, text):
+        self.set_calls.append(text)
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+
 class Harness:
     def __init__(self):
         self.tmp = tempfile.mkdtemp(prefix="pilink-test-")
         self.rec = Rec()
+        self.clip = FakeClip()
+        self.downloads = os.path.join(self.tmp, "downloads")
+        os.makedirs(self.downloads)
         self.d = dmod.Daemon(Store(os.path.join(self.tmp, "pi")), port=0, host="::1", launch_ui=False,
-                             sock_path=os.path.join(self.tmp, "ctl.sock"), sink_factory=lambda: self.rec)
+                             sock_path=os.path.join(self.tmp, "ctl.sock"), sink_factory=lambda: self.rec,
+                             offers_path=os.path.join(self.tmp, "offers.json"), download_dir=self.downloads,
+                             clipboard=self.clip, flag_path=os.path.join(self.tmp, "pilink.sharing"))
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()

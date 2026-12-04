@@ -140,6 +140,37 @@ class Injector:
         self.wheel = (st.wheel_v, st.wheel_h)
         sink.flush()
 
+    def press_combo(self, codes):
+        """Presses codes in order (gestures). Returns the release step; call it ~20 ms later."""
+        pressed = [c for c in codes if c not in self.keys]
+        for c in pressed:
+            self.sink.key(c, 1)
+        self.sink.flush()
+
+        def release():
+            for c in reversed(pressed):
+                if c not in self.keys:
+                    self.sink.key(c, 0)
+            self.sink.flush()
+        return release
+
+    def press_button(self, code):
+        if self.buttons >> uinput.BUTTONS.index(code) & 1:
+            return lambda: None
+        self.sink.button(code, 1)
+        self.sink.flush()
+
+        def release():
+            self.sink.button(code, 0)
+            self.sink.flush()
+        return release
+
+    def zoom(self, notches):
+        release = self.press_combo([29])           # Ctrl + wheel
+        self.sink.wheel(120 * notches, 0)
+        self.sink.flush()
+        return release
+
     def release_all(self):
         sink = self.sink
         for code in sorted(self.keys):
