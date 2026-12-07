@@ -118,6 +118,8 @@ if systemctl --user show-environment >/dev/null 2>&1; then
     say "Installing the systemd user service"
     mkdir -p "$UNIT_DIR"
     sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink.service" > "$UNIT_DIR/pilink.service"
+    # a desktop autostart left from an install without systemd would start a second daemon
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/pilink.desktop"
     # the pairing window needs the desktop session's display variables
     if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
         systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XAUTHORITY 2>/dev/null || true
@@ -151,14 +153,20 @@ AUTO="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 mkdir -p "$DATA/applications" "$DATA/icons/hicolor/scalable/apps" "$AUTO"
 cp "$SRC/pilink/icons/pilink.svg" "$DATA/icons/hicolor/scalable/apps/pilink.svg"
 sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-app.desktop" > "$DATA/applications/pilink.desktop"
+# keep "tray icon at login: off" (Settings stores it as Hidden=true in this file)
+TRAY_HIDDEN=0
+grep -qx 'Hidden=true' "$AUTO/pilink-tray.desktop" 2>/dev/null && TRAY_HIDDEN=1
 sed "s|@BIN@|$BIN|" "$SRC/packaging/pilink-tray.desktop" > "$AUTO/pilink-tray.desktop"
+[ "$TRAY_HIDDEN" = 1 ] && echo 'Hidden=true' >> "$AUTO/pilink-tray.desktop"
 command -v gtk-update-icon-cache >/dev/null 2>&1 && \
     gtk-update-icon-cache -q -t "$DATA/icons/hicolor" 2>/dev/null || true
 command -v update-desktop-database >/dev/null 2>&1 && \
     update-desktop-database -q "$DATA/applications" 2>/dev/null || true
 say "Added PiLink to the app menu and the system tray"
 if [ "$START" = 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
-    nohup "$BIN" tray >/dev/null 2>&1 &         # a second copy just exits
+    # a running tray keeps the old code (a second copy would only hand over to it): replace it
+    pkill -u "$(id -u)" -f -- '-m pilink tray' 2>/dev/null && sleep 0.5
+    [ "$TRAY_HIDDEN" = 1 ] || nohup "$BIN" tray >/dev/null 2>&1 &
 fi
 
 # 7. Hints -----------------------------------------------------------------------------------

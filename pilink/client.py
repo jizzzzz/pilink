@@ -45,6 +45,7 @@ class Client:
         self.received = []          # control messages from the Pi (acks excluded)
         self.pongs = 0
         self._seen_ids = set()
+        self.pi_boot = None
 
     def close(self):
         self.sock.close()
@@ -244,6 +245,10 @@ class Client:
             obj = wire.parse_control(inner)
             if obj and obj["t"] != "ack" and isinstance(obj.get("id"), int):
                 self.send_inner(wire.control({"t": "ack", "id": obj["id"]}))
+                if obj["t"] == "hello" and isinstance(obj.get("boot"), str):
+                    if self.pi_boot and obj["boot"] != self.pi_boot:
+                        self._seen_ids.clear()          # the Pi restarted: its ids start at 1 again
+                    self.pi_boot = obj["boot"]
                 if obj["id"] not in self._seen_ids:
                     self._seen_ids.add(obj["id"])
                     self.received.append(obj)

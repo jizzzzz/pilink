@@ -117,6 +117,7 @@ class Tray(Gtk.Application):
         self.button = None            # (enabled, gpio) attached now
         self.button_detach = None
         self.button_retry = 0
+        self.button_want = None
 
     # -- start-up and single instance ------------------------------------------------------
     def do_command_line(self, cmdline):
@@ -156,18 +157,25 @@ class Tray(Gtk.Application):
 
     def apply_button(self):
         self.settings.reload(force=True)
-        env = os.environ.get("PILINK_BUTTON_GPIO")
-        want = (False, 0) if env and env.lower() == "off" else \
-            (True, int(env)) if env else self.settings.button()
+        env = (os.environ.get("PILINK_BUTTON_GPIO") or "").strip()
+        if env.lower() == "off":
+            want = (False, 0)
+        elif env.isdigit():
+            want = (True, int(env))
+        else:
+            want = self.settings.button()            # unset or not a number: use Settings
         if want == self.button and (self.button_detach or not want[0]):
             return False
+        if want != self.button_want:
+            self.button_want = want
+            self.button_retry = 0                    # a new pin gets its own retries
         if self.button_detach:
             self.button_detach()
             self.button_detach = None
         self.button = want
         if want[0]:
             from .gpio import attach
-            self.button_detach, err = attach(want[1], self.toggle)
+            self.button_detach, err = attach(want[1], self.toggle, self.on_button_lost)
             if err and self.button_retry < 5:          # e.g. still held by an old process
                 self.button_retry += 1
                 self.button = None
@@ -175,6 +183,13 @@ class Tray(Gtk.Application):
             elif not err:
                 self.button_retry = 0
         return False
+
+    def on_button_lost(self):
+        """The GPIO line failed (gpio released it): attach it again in a few seconds."""
+        self.button_detach = None
+        self.button = None
+        self.button_retry = 0
+        GLib.timeout_add_seconds(3, self.apply_button)
 
     def on_name(self, conn, _name):
         # (re)register whenever a tray host's watcher appears, e.g. after the panel restarts
@@ -340,7 +355,7 @@ class Tray(Gtk.Application):
 
     def open_downloads(self):
         from .transfers import download_dir
-        path = download_dir()
+        path = self.settings.download_dir() or download_dir()     # the folder chosen in Settings
         os.makedirs(path, exist_ok=True)
         try:
             Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path, None), None)

@@ -89,8 +89,9 @@ def pins():
     return out
 
 
-def attach(gpio, on_press):
-    """Watch the button on `gpio`; on_press() runs in the GLib main loop.
+def attach(gpio, on_press, on_lost=None):
+    """Watch the button on `gpio`; on_press() runs in the GLib main loop. on_lost() runs if the
+    line fails later (it is then released), so the caller can attach it again.
 
     Returns (detach, None) on success or (None, error text)."""
     chip = None
@@ -127,13 +128,18 @@ def attach(gpio, on_press):
             chip.close()
             chip = None
 
+    def lost():
+        detach()
+        if on_lost:
+            GLib.idle_add(lambda: on_lost() and False)
+
     def settled():
         nonlocal timer, pressed
         timer = 0
         try:
             down = line.get_value() == 0
         except OSError:
-            detach()
+            lost()
             return False
         if down != pressed:
             pressed = down
@@ -142,14 +148,16 @@ def attach(gpio, on_press):
         return False
 
     def edge(_fd, condition):
-        nonlocal timer
+        nonlocal timer, watch
         if condition & (GLib.IO_ERR | GLib.IO_HUP | GLib.IO_NVAL):
-            detach()
+            watch = 0                    # returning False removes this source
+            lost()
             return False
         try:
             line.event_read_multiple()
         except OSError:
-            detach()
+            watch = 0
+            lost()
             return False
         if timer:
             GLib.source_remove(timer)

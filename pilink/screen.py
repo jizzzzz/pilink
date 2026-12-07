@@ -66,7 +66,8 @@ def desktop_size():
     m = re.fullmatch(r"(\d+)x(\d+)", env)
     if m:
         return int(m.group(1)), int(m.group(2))
-    if os.environ.get("WAYLAND_DISPLAY"):
+    from .desktop import ensure_wayland_env
+    if ensure_wayland_env():
         size = parse_wlr_randr(_run(["wlr-randr"]))
         if size:
             return size

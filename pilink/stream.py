@@ -77,7 +77,7 @@ class Channel:
             raise StreamError("expected JSON")
         try:
             obj = json.loads(payload)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise StreamError("bad JSON")
         if not isinstance(obj, dict):
             raise StreamError("bad JSON")
@@ -125,7 +125,7 @@ def parse_plain(frame):
         return None
     try:
         obj = json.loads(frame[4:])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None
 

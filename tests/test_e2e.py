@@ -240,6 +240,16 @@ class E2E(unittest.TestCase):
         c.poll(0.3)
         self.assertEqual(c.pongs, n + 1)
 
+    def test_restarted_pc_app_is_heard(self):
+        c, peer = self.paired_session()
+        c.poll(0.3)
+        # the PC app restarts: new boot id, control ids start at 1 again
+        c.boot = "bmV3LWJvb3Q="
+        c.ctrl_id = 0
+        c.send_ctrl({"t": "hello", "name": "pc", "app": "x", "caps": ["input-v1"], "boot": c.boot})
+        c.poll(0.3)
+        self.assertEqual(self.h.d.peer_info[c.store.id]["boot"], c.boot)
+
     def test_share_flow_and_input(self):
         dmod.INPUT_SILENCE = 0.3
         try:
@@ -252,6 +262,7 @@ class E2E(unittest.TestCase):
             self.assertEqual(self.h.d.share, "on")
             self.assertTrue(c.wait_for("share_state")["on"] in (True, False))
             rec = self.h.rec
+            c.send_input(InputState(True, 100, 200))            # first packet primes the sequence
             # packet with A down is "lost"; the next one repeats it
             c.send_input(InputState(True, 100, 200, events=[(1, 30, 1), (2, 30, 0)]))
             c.send_input(InputState(True, 100, 200, buttons=1, wheel_v=0, down=[42]))

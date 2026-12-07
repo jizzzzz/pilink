@@ -91,6 +91,8 @@ class Gestures:
         argv = act.get("run")
         if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
             return False
+        from .desktop import ensure_wayland_env
+        ensure_wayland_env()                  # gesture programs are GUI apps
         try:
             subprocess.Popen([os.path.expanduser(argv[0])] + argv[1:], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

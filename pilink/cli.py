@@ -96,6 +96,16 @@ def pair_terminal():
     return 1
 
 
+def _set_proc_name(name):
+    """Gives the long-running processes their own name instead of "python3", so low-memory
+    killers (earlyoom --avoid) and process lists can tell them apart."""
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(15, name.encode()[:15], 0, 0, 0)   # PR_SET_NAME
+    except (OSError, AttributeError):
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pilink", description="PiLink: use a PC's keyboard and mouse on this Linux machine.")
     ap.add_argument("--version", action="version", version="pilink " + __version__)
@@ -123,6 +133,8 @@ def main(argv=None):
     tr = sub.add_parser("tray", help="show the PiLink icon in the system tray (started at login)")
     tr.add_argument("--open", action="store_true", help="from the app menu: start PiLink, pair or show its state")
     args = ap.parse_args(argv)
+    if argv is None and args.cmd in ("daemon", "tray"):
+        _set_proc_name("pilink" if args.cmd == "daemon" else "pilink-tray")
 
     if args.cmd == "daemon":
         logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

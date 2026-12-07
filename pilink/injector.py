@@ -85,21 +85,48 @@ class Injector:
         self.pos = None
         self.wheel = None        # last (v_total, h_total)
         self.last_seq = None
+        self.primed = False      # False: the next packet's event history may be stale
         self.boot = None
 
-    def reset_stream(self, boot):
-        """A new PC app instance (hello with a new boot id): sequence numbers restart."""
+    def reset_stream(self, boot, fresh=False):
+        """A new PC app instance (hello with a new boot id): sequence numbers restart.
+        fresh=True when the boot id was seen to change: the new instance has no old keystrokes,
+        so its first events are applied."""
         if boot != self.boot:
             self.boot = boot
             self.release_all()
             self.last_seq = None
+            self.primed = fresh
             self.wheel = None
+
+    def resume(self, boot, last_seq):
+        """Carries the last applied sequence number over from an earlier share with this PC."""
+        if boot == self.boot and last_seq is not None:
+            self.last_seq = last_seq
+            self.primed = True
+
+    def _skip_events(self, st):
+        """Marks the packet's key events as seen without applying them."""
+        for seq, _code, _value in st.events:
+            if self.last_seq is None or ((seq - self.last_seq) & 0xFFFFFFFF) < 0x80000000:
+                self.last_seq = seq
 
     def apply(self, st):
         sink = self.sink
         if not st.active:
+            # Keys typed while the pointer is on the PC repeat in later packets: never replay them
+            # here, and forget the wheel total so scrolling done on the PC is not replayed either.
+            self._skip_events(st)
+            self.primed = True
+            self.wheel = None
             self.release_all()
             return
+        if not self.primed:
+            # First packet of this share with nothing known about the PC's sequence: its event
+            # history may be keystrokes from an earlier share (or from before a daemon restart).
+            # Held keys still come through the down snapshot.
+            self._skip_events(st)
+            self.primed = True
         # 1. key events not yet applied, in order
         for seq, code, value in st.events:
             if self.last_seq is not None and ((seq - self.last_seq) & 0xFFFFFFFF) >= 0x80000000:

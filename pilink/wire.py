@@ -48,7 +48,7 @@ def classify(datagram):
     if kind == T_JSON:
         try:
             obj = json.loads(datagram[4:].decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return None, None
         if isinstance(obj, dict) and isinstance(obj.get("t"), str):
             return "json", obj
@@ -74,7 +74,7 @@ def control(obj):
 def parse_control(inner):
     try:
         obj = json.loads(inner[1:].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) and isinstance(obj.get("t"), str) else None
 

@@ -96,6 +96,7 @@ class InjectorTests(unittest.TestCase):
     def test_lost_packet_keeps_keystroke(self):
         rec = Rec()
         inj = Injector(rec)
+        inj.apply(InputState(True, 0, 0))                     # first packet of the share
         # packet with seq 1 (A down) lost; next packet repeats it with seq 2 (A up)
         inj.apply(InputState(True, 0, 0, events=[(1, 30, 1), (2, 30, 0)], down=[]))
         self.assertEqual([e for e in rec.ev if e[0] == "key"], [("key", 30, 1), ("key", 30, 0)])
@@ -112,6 +113,49 @@ class InjectorTests(unittest.TestCase):
         rec.ev.clear()
         inj.apply(InputState(False))
         self.assertEqual(sorted(rec.ev), [("btn", 0x110, 0), ("key", 29, 0)])
+
+    def test_first_packet_history_is_not_replayed(self):
+        rec = Rec()
+        inj = Injector(rec)
+        # keystrokes from an earlier share still sit in the PC's 8-event history
+        inj.apply(InputState(True, 0, 0, events=[(41, 28, 1), (42, 28, 0)], down=[]))
+        self.assertEqual([e for e in rec.ev if e[0] == "key"], [])
+        inj.apply(InputState(True, 0, 0, events=[(41, 28, 1), (42, 28, 0), (43, 30, 1)], down=[30]))
+        self.assertEqual([e for e in rec.ev if e[0] == "key"], [("key", 30, 1)])
+
+    def test_resume_applies_only_new_events(self):
+        rec = Rec()
+        inj = Injector(rec)
+        inj.reset_stream("b1")
+        inj.resume("b1", 42)
+        inj.apply(InputState(True, 0, 0, events=[(41, 28, 1), (42, 28, 0), (43, 30, 1), (44, 30, 0)]))
+        self.assertEqual([e for e in rec.ev if e[0] == "key"], [("key", 30, 1), ("key", 30, 0)])
+
+    def test_keys_typed_on_pc_are_not_replayed(self):
+        rec = Rec()
+        inj = Injector(rec)
+        inj.apply(InputState(True, 0, 0))
+        inj.apply(InputState(False, events=[(1, 30, 1), (2, 30, 0)]))      # typed on the PC
+        rec.ev.clear()
+        inj.apply(InputState(True, 0, 0, events=[(1, 30, 1), (2, 30, 0)]))
+        self.assertEqual([e for e in rec.ev if e[0] == "key"], [])
+
+    def test_wheel_on_pc_is_not_replayed(self):
+        rec = Rec()
+        inj = Injector(rec)
+        inj.apply(InputState(True, wheel_v=0))
+        inj.apply(InputState(False, wheel_v=-1200))
+        inj.apply(InputState(True, wheel_v=-1200))
+        self.assertFalse([e for e in rec.ev if e[0] == "wheel"])
+
+    def test_new_instance_events_apply(self):
+        rec = Rec()
+        inj = Injector(rec)
+        inj.reset_stream("b1")
+        inj.apply(InputState(True, 0, 0))
+        inj.reset_stream("b2", fresh=True)
+        inj.apply(InputState(True, 0, 0, events=[(1, 30, 1), (2, 30, 0)]))
+        self.assertEqual([e for e in rec.ev if e[0] == "key"], [("key", 30, 1), ("key", 30, 0)])
 
     def test_wheel_uses_running_total(self):
         rec = Rec()

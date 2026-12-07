@@ -44,6 +44,8 @@ SCREEN_CACHE = 30
 CLIP_INLINE = 700          # bytes of UTF-8 sent inside a control message; more goes by stream
 OFFER_REPEAT = 30          # s between repeated file offers
 MAX_STREAMS = 4
+MAX_HANDSHAKES = 16          # TCP connections not yet authenticated (any LAN host)
+MAX_HANDSHAKES_PER_IP = 2
 FREE_SPACE_MARGIN = 100 * 1024 * 1024
 
 
@@ -118,7 +120,11 @@ class Daemon:
         self.clip_offer = None          # (cid, text) last local copy, for the PC to pull
         self._download_dir = download_dir
         self.streams = 0
+        self.seq_mark = {}                 # peer -> (boot, last key seq applied) between shares
+        self.handshaking = {}              # ip -> connections still in the handshake
+        self._disc_src = RateLimit(5, 10)
         self._last_offer_round = 0.0
+        self._clip_retry = 0.0
         self._stream_rate = RateLimit(5, 10)
         self.sink_factory = sink_factory or (LogSink if dry_run else UinputSink)
         self.port, self.host = port, host
@@ -284,7 +290,8 @@ class Daemon:
     # discovery -----------------------------------------------------------
 
     def _on_discover(self, obj, addr):
-        if not self._disc_rate.allow("all"):
+        # per sender first, so one noisy host cannot use up the shared budget of everyone
+        if not self._disc_src.allow(addr[0]) or not self._disc_rate.allow("all"):
             return
         nonce = b64d(obj.get("nonce"), 16)
         if not nonce:
@@ -323,8 +330,12 @@ class Daemon:
         if p:
             self.send(pack_json({"t": "pair_busy"}), addr)
             return
-        if time.monotonic() < self.pair_locked_until:
-            self.send(pack_json({"t": "pair_abort", "pid": b64e(pid), "reason": "locked"}), addr)
+        now = time.monotonic()
+        if now < self.pair_locked_until:
+            # "locked" tells the PC to wait (PROTOCOL 3); only while a window would otherwise be
+            # open, so unpaired devices still get no answer when pairing is closed
+            if (not self.store.peers and not self.settings.locked) or now < self.pair_open_until:
+                self.send(pack_json({"t": "pair_abort", "pid": b64e(pid), "reason": "locked"}), addr)
             return
         if not self.pairing_open():
             return
@@ -631,6 +642,15 @@ class Daemon:
             return
         self.send_sealed(peer, wire.control({"t": "ack", "id": cid}))
         now = time.monotonic()
+        if t == "hello":
+            # A restarted PC app starts its ids at 1 again: forget the old instance's ids before
+            # the duplicate check, or its hello (and later messages) would be dropped as seen.
+            boot = obj.get("boot") if isinstance(obj.get("boot"), str) else None
+            old_boot = self.peer_info.get(peer, {}).get("boot")
+            boot_changed = bool(boot and old_boot and boot != old_boot)
+            if boot_changed:
+                self.ctrl_seen[peer] = {}
+                self.seq_mark.pop(peer, None)
         seen = self.ctrl_seen.setdefault(peer, {})
         if cid in seen:
             return
@@ -640,13 +660,10 @@ class Daemon:
                 del seen[k]
         if t == "hello":
             info = self.peer_info.setdefault(peer, {})
-            boot = obj.get("boot") if isinstance(obj.get("boot"), str) else None
-            if boot and info.get("boot") and boot != info.get("boot"):
-                self.ctrl_seen[peer] = {cid: now}     # new app instance: ids restart
             info.update(name=clean_name(obj.get("name"), "PC"), boot=boot,
                         app=clean_name(obj.get("app"), ""))
             if self.injector and self.share_peer == peer:
-                self.injector.reset_stream(boot)
+                self.injector.reset_stream(boot, fresh=boot_changed)
         elif t == "share_accept":
             if self.share == "requesting":
                 self.start_share(peer)
@@ -654,7 +671,9 @@ class Daemon:
             # the PC side asks to share (its user is at the PC): paired PCs are trusted
             if self.share in ("off", "requesting"):
                 self.start_share(peer)
-            elif self.share_peer != peer:
+            elif self.share_peer == peer:
+                self.send_ctrl(peer, {"t": "share_state", "on": True})   # repeat: confirm (5.4)
+            else:
                 self.send_ctrl(peer, {"t": "share_state", "on": False})
         elif t == "share_decline":
             if self.share == "requesting":
@@ -714,7 +733,11 @@ class Daemon:
             self._broadcast_status()
             return
         self.injector = Injector(sink)
-        self.injector.reset_stream(self.peer_info.get(peer, {}).get("boot"))
+        boot = self.peer_info.get(peer, {}).get("boot")
+        self.injector.reset_stream(boot)
+        mark = self.seq_mark.get(peer)
+        if mark:
+            self.injector.resume(*mark)
         self.share, self.share_peer = "on", peer
         self.share_lost_since = None
         self._set_flag(True)
@@ -733,6 +756,8 @@ class Daemon:
             return
         was = self.share_peer
         if self.injector:
+            if was is not None:
+                self.seq_mark[was] = (self.injector.boot, self.injector.last_seq)
             self.injector.close()
             self.injector = None
         self.share, self.share_peer = "off", None
@@ -763,6 +788,17 @@ class Daemon:
 
     def _on_tick(self):
         self._tick = None
+        try:
+            self._tick_body()
+        except Exception:
+            log.exception("housekeeping failed")
+        finally:
+            # always keep the timer alive: it releases keys when the PC goes silent
+            if self.sessions or self.pairing or self.share != "off" or self.pair_open_until \
+                    or time.monotonic() < self.pair_locked_until:
+                self._ensure_tick()
+
+    def _tick_body(self):
         now = time.monotonic()
         changed = False
         for sid, s in list(self.sessions.items()):
@@ -799,11 +835,11 @@ class Daemon:
             changed = True
         if self.offers.items and self.current and now - self._last_offer_round > OFFER_REPEAT:
             self._offer_files(self.connected_peers())
+        if self.share == "on" and self.clip.task is None and now - self._clip_retry > 10:
+            self._clip_retry = now                   # wl-paste --watch exited: follow the clipboard again
+            self.clip.start()
         if changed:
             self._broadcast_status()
-        if self.sessions or self.pairing or self.share != "off" or self.pair_open_until \
-                or now < self.pair_locked_until:
-            self._ensure_tick()
 
     # --------------------------------------------------------- control socket
 
@@ -841,9 +877,9 @@ class Daemon:
 
     LOCKED_CMDS = ("pair", "reset", "remove")
 
-    def command(self, req, writer=None):
+    def command(self, req, writer=None, password_ok=False):
         cmd = req.get("cmd")
-        if cmd in self.LOCKED_CMDS and self.settings.locked and \
+        if cmd in self.LOCKED_CMDS and self.settings.locked and not password_ok and \
                 not self.settings.check_password(req.get("password")):
             return {"ok": False, "error": "locked", "locked": True}
         if cmd == "status":
@@ -994,12 +1030,26 @@ class Daemon:
 
     async def _stream_client(self, reader, writer):
         addr = writer.get_extra_info("peername") or ("?",)
-        if self.streams >= MAX_STREAMS or not self._stream_rate.allow(addr[0]):
+        ip = addr[0]
+        # Unauthenticated connections get their own small budget, so idle connections from an
+        # unpaired host cannot take the slots that paired PCs need for clipboard and files.
+        if sum(self.handshaking.values()) >= MAX_HANDSHAKES or \
+                self.handshaking.get(ip, 0) >= MAX_HANDSHAKES_PER_IP or not self._stream_rate.allow(ip):
             writer.close()
             return
-        self.streams += 1
+        self.handshaking[ip] = self.handshaking.get(ip, 0) + 1
+        counted = False
         try:
-            peer_rec, ch = await server_handshake(reader, writer, self.store)
+            try:
+                peer_rec, ch = await server_handshake(reader, writer, self.store)
+            finally:
+                self.handshaking[ip] -= 1
+                if not self.handshaking[ip]:
+                    del self.handshaking[ip]
+            if self.streams >= MAX_STREAMS:
+                return
+            self.streams += 1
+            counted = True
             peer = peer_rec.id
             req = await ch.recv_json()
             op = req.get("op")
@@ -1023,6 +1073,9 @@ class Daemon:
                     return
                 await ch.send_json({"ok": True})
                 data = await ch.recv_data(CLIP_MAX)
+                if not (self.share == "on" and peer == self.share_peer):
+                    await ch.send_json({"ok": False, "error": "not sharing"})   # stopped meanwhile
+                    return
                 try:
                     self.clip.set(data.decode("utf-8"))
                 except UnicodeDecodeError:
@@ -1035,21 +1088,27 @@ class Daemon:
                     await ch.send_json({"ok": False, "error": "gone"})
                     return
                 await ch.send_json({"ok": True, "name": o["name"], "size": o["size"]})
+                left = o["size"]           # exactly what was offered, even if the file grew
                 with open(o["path"], "rb") as f:
-                    while True:
-                        chunk = await self.loop.run_in_executor(None, f.read, CHUNK)
+                    while left > 0:
+                        chunk = await self.loop.run_in_executor(None, f.read, min(CHUNK, left))
                         if not chunk:
                             break
+                        left -= len(chunk)
                         await ch.send(0x02, chunk)
                 await ch.send(0x03)
             elif op == "file_push":
+                if peer not in self.current:           # spec 7.3: needs a live session
+                    await ch.send_json({"ok": False, "error": "no session"})
+                    return
                 await self._receive_file(peer, ch, req)
             else:
                 await ch.send_json({"ok": False, "error": "unknown op"})
         except (StreamError, asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError) as e:
             log.debug("stream from %s ended: %s", addr[0], e)
         finally:
-            self.streams -= 1
+            if counted:
+                self.streams -= 1
             writer.close()
 
     async def _receive_file(self, peer, ch, req):
@@ -1106,8 +1165,8 @@ class Daemon:
         self.store.remove_peer(peer)
         try:
             self.settings.forget_peer(peer)
-        except OSError:
-            pass
+        except (OSError, ValueError) as e:
+            log.warning("could not remove its settings: %s", e)
         for sid in [k for k, s in self.sessions.items() if s.peer == peer]:
             del self.sessions[sid]
         self.current.pop(peer, None)
@@ -1119,6 +1178,7 @@ class Daemon:
         return {"ok": True, "removed": name}
 
     async def _client(self, reader, writer):
+        fails = 0
         try:
             while True:
                 line = await reader.readline()
@@ -1126,9 +1186,24 @@ class Daemon:
                     break
                 try:
                     req = json.loads(line)
-                    resp = self.command(req, writer) if isinstance(req, dict) else {"ok": False}
-                except ValueError:
+                except (ValueError, RecursionError):
+                    req = None
+                if not isinstance(req, dict):
                     resp = {"ok": False, "error": "bad json"}
+                elif req.get("cmd") in self.LOCKED_CMDS and self.settings.locked:
+                    # scrypt takes ~55 ms here: off the event loop (input keeps flowing), and
+                    # wrong passwords cost a growing delay so guessing over the socket is slow
+                    ok = await self.loop.run_in_executor(
+                        None, self.settings.check_password, req.get("password"))
+                    if ok:
+                        fails = 0
+                        resp = self.command(req, writer, password_ok=True)
+                    else:
+                        fails += 1
+                        await asyncio.sleep(min(30, 2 ** fails))
+                        resp = {"ok": False, "error": "locked", "locked": True}
+                else:
+                    resp = self.command(req, writer)
                 writer.write((json.dumps(resp) + "\n").encode())
                 await writer.drain()
         except (ConnectionError, asyncio.LimitOverrunError, ValueError):
@@ -1152,12 +1227,20 @@ class Daemon:
 class _Proto(asyncio.DatagramProtocol):
     def __init__(self, daemon):
         self.d = daemon
+        self._last_err = 0.0
+        self._errs = 0
 
     def datagram_received(self, data, addr):
         try:
             self.d.datagram_received(data, addr)
         except Exception:      # one bad packet must never stop the daemon
-            log.exception("error handling packet from %s", addr[0] if addr else "?")
+            self._errs += 1    # nor flood the journal: one traceback per 10 s at most
+            now = time.monotonic()
+            if now - self._last_err >= 10:
+                self._last_err = now
+                log.exception("error handling packet from %s (%d since last report)",
+                              addr[0] if addr else "?", self._errs)
+                self._errs = 0
 
     def error_received(self, exc):
         log.debug("socket error: %s", exc)

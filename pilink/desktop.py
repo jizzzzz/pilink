@@ -7,9 +7,21 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
 
 log = logging.getLogger("pilink.desktop")
 CLIP_MAX = 1024 * 1024        # bytes of UTF-8 text synced; bigger copies stay local
+
+
+def _reap(p):
+    """Waits for a helper process in the background so it never lingers as a zombie."""
+    threading.Thread(target=p.wait, daemon=True).start()
+
+
+def _gv_str(text):
+    """A string as GVariant text: gdbus parses every argument that way (and would read a file
+    name such as "-x.txt" as an option, or "[1]" as an array)."""
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def notify(summary, body=""):
@@ -17,13 +29,33 @@ def notify(summary, body=""):
         log.info("%s %s", summary, body)
         return
     try:
-        subprocess.Popen(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
-                          "--object-path", "/org/freedesktop/Notifications",
-                          "--method", "org.freedesktop.Notifications.Notify",
-                          "PiLink", "0", "input-mouse", summary, body, "[]", "{}", "5000"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        _reap(subprocess.Popen(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                                "--object-path", "/org/freedesktop/Notifications",
+                                "--method", "org.freedesktop.Notifications.Notify",
+                                "'PiLink'", "0", "'input-mouse'", _gv_str(summary), _gv_str(body),
+                                "@as []", "@a{sv} {}", "5000"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
     except OSError:
         pass
+
+
+def ensure_wayland_env():
+    """Sets WAYLAND_DISPLAY from the compositor's socket when the service environment lacks it
+    (pilink.service starts before labwc exports it). Returns the display name or None."""
+    name = os.environ.get("WAYLAND_DISPLAY")
+    if name:
+        return name
+    run = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
+    try:
+        socks = sorted(n for n in os.listdir(run)
+                       if n.startswith("wayland-") and not n.endswith(".lock"))
+    except OSError:
+        socks = []
+    if not socks:
+        return None
+    os.environ["WAYLAND_DISPLAY"] = socks[0]
+    log.info("using Wayland display %s", socks[0])
+    return socks[0]
 
 
 class Clipboard:
@@ -37,14 +69,26 @@ class Clipboard:
         self.proc = None
         self.task = None
         self.last = None              # last text known on both sides
+        self.wayland = self.x11 = False
+        self._detect()
+
+    def _detect(self):
+        """The service usually starts before the compositor (and before the session exports
+        WAYLAND_DISPLAY to systemd), so look again on use and fall back to the socket itself.
+        X11 is only a fallback: keep looking for Wayland while only X11 is found."""
+        if self.wayland:
+            return
+        ensure_wayland_env()
         self.wayland = bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("wl-paste"))
         self.x11 = not self.wayland and bool(os.environ.get("DISPLAY")) and bool(shutil.which("xclip"))
 
     @property
     def available(self):
+        self._detect()
         return self.wayland or self.x11
 
     def start(self):
+        self._detect()
         if not self.wayland or self.task:
             return
         self.task = asyncio.get_running_loop().create_task(self._watch())
@@ -61,15 +105,35 @@ class Clipboard:
         self.proc = None
 
     async def _watch(self):
+        try:
+            await self._watch_once()
+        finally:
+            if self.task is asyncio.current_task():
+                self.task = None          # lets start() run a new watcher (wl-paste exited)
+            if self.proc and self.proc.returncode is None:
+                try:
+                    self.proc.terminate()
+                except ProcessLookupError:
+                    pass
+
+    async def _watch_once(self):
         # What is already copied when sharing starts is the baseline: it is not sent.
+        before = self.last
+        first = None
         try:
             first = await asyncio.create_subprocess_exec(
                 "wl-paste", "--type", "text", "--no-newline",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             out, _ = await asyncio.wait_for(first.communicate(), 2)
-            self.last = out.decode("utf-8", "replace") if out else None
+            if self.last == before:       # a clip set from the PC meanwhile wins
+                self.last = out.decode("utf-8", "replace") if out else None
         except (OSError, asyncio.TimeoutError):
-            pass
+            if first and first.returncode is None:
+                try:
+                    first.kill()
+                except ProcessLookupError:
+                    pass
+                await first.wait()
         # wl-paste runs the command after every change (on some versions also at start), with the
         # text on stdin; base64 keeps each copy on one line.
         try:
@@ -86,6 +150,7 @@ class Clipboard:
             except ValueError:            # longer than the limit: skip this copy
                 continue
             if not line:
+                log.info("clipboard watcher exited; restarts on next use")
                 break
             try:
                 text = base64.b64decode(line.strip(), validate=True).decode("utf-8")
@@ -107,5 +172,6 @@ class Clipboard:
                                  stderr=subprocess.DEVNULL, start_new_session=True)
             p.stdin.write(text.encode())
             p.stdin.close()
+            _reap(p)
         except OSError as e:
             log.info("cannot set clipboard: %s", e)

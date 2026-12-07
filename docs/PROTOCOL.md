@@ -284,6 +284,15 @@ u8   n_down         0..16
   `hello`. Each packet repeats the **last 8 key events**, so a lost packet doesn't lose a
   keystroke. The Linux side applies events with
   `seq > last applied`, then corrects against the `n_down` list.
+- What the Linux side treats as already applied:
+  - events in inactive packets (they were typed on the PC);
+  - the history in the first packet of a share when it knows no earlier `seq` for this `boot`
+    (after its own restart, for example), so keystrokes from an earlier share are never typed
+    again. Keys still held come through `n_down`.
+  - It remembers the last applied `seq` per PC and `boot` between shares. After a `boot` change
+    it applies the new instance's events from the start.
+- The wheel totals are compared only between consecutive active packets: scrolling done while
+  the pointer is on the PC is not replayed.
 - **When to send:**
   - on every change (mouse moves are capped at 250 packets per second; merge moves in between);
   - while active and nothing is changing: every 250 ms.

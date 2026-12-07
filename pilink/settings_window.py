@@ -156,6 +156,15 @@ class SettingsApp(Gtk.Application):
             done(r)
         return False
 
+    def save(self, setter, *args, **kw):
+        """Runs a Settings setter; shows why if it cannot save. Returns True on success."""
+        try:
+            setter(*args, **kw)
+            return True
+        except (OSError, ValueError) as e:
+            self.error("Cannot save: %s" % e)
+            return False
+
     def error(self, text):
         dlg = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.ERROR,
                                 buttons=Gtk.ButtonsType.CLOSE, text=text)
@@ -245,10 +254,7 @@ class SettingsApp(Gtk.Application):
         self.peers_box.show_all()
 
     def on_perm(self, cb, peer_id, perm):
-        try:
-            self.settings.set_perm(peer_id, perm, cb.get_active())
-        except OSError as e:
-            self.error("Cannot save: %s" % e)
+        self.save(self.settings.set_perm, peer_id, perm, cb.get_active())
 
     def pair_pc(self, _b):
         def opened(_r):
@@ -330,13 +336,13 @@ class SettingsApp(Gtk.Application):
                                       "up in a moment (is the PiLink tray icon running?).</span>")
 
     def on_button_switch(self, sw, _p):
-        self.settings.set_button(enabled=sw.get_active())
+        self.save(self.settings.set_button, enabled=sw.get_active())
         GLib.timeout_add(1500, lambda: (self.fill_pins(), False)[1])
 
     def on_pin(self, combo):
         if getattr(self, "_filling", False) or combo.get_active_id() is None:
             return
-        self.settings.set_button(gpio=int(combo.get_active_id()))
+        self.save(self.settings.set_button, gpio=int(combo.get_active_id()))
         GLib.timeout_add(1500, lambda: (self.fill_pins(), False)[1])
 
     # General
@@ -356,7 +362,7 @@ class SettingsApp(Gtk.Application):
         chooser = Gtk.FileChooserButton(title="Received files folder", action=Gtk.FileChooserAction.SELECT_FOLDER)
         from .transfers import download_dir
         chooser.set_filename(self.settings.download_dir() or download_dir())
-        chooser.connect("file-set", lambda c: self.settings.set_download_dir(c.get_filename()))
+        chooser.connect("file-set", lambda c: self.save(self.settings.set_download_dir, c.get_filename()))
         row2.pack_start(chooser, False, False, 0)
         box.add(row2)
         box.add(Gtk.Separator())
@@ -417,15 +423,15 @@ class SettingsApp(Gtk.Application):
 
     def set_password(self, _b):
         pw = new_password(self.win)
-        if pw:
-            self.settings.set_password(pw)
+        if pw and self.save(self.settings.set_password, pw):
             self.password = pw
             self.fill_security()
 
     def remove_lock(self, _b):
         if ask_password(self.win, "Remove the lock", "Enter the current password to remove the lock.") is None:
             return
-        self.settings.set_password(None)
+        if not self.save(self.settings.set_password, None):
+            return
         self.password = None
         self.fill_security()
 
