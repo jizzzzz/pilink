@@ -13,4 +13,6 @@ Contributions are welcome. Please keep PiLink small: the receiver depends only o
   needed.
 - Code style: standard library first, clear names, comments that explain why.
 
+Setup, layout and the full rules are also in [AGENTS.md](AGENTS.md) (for people and AI agents).
+
 By contributing you agree that your contribution is released under the MIT License.
