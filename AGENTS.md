@@ -20,7 +20,7 @@ python3 -m unittest discover -s tests
 
 - The tests need no root, no `/dev/uinput` and no second machine; the end-to-end tests run the daemon
   against the reference client (`pilink/client.py`) on localhost. They take about 40 s.
-- CI (`.github/workflows/tests.yml`) runs them on Python 3.9, 3.11 and 3.12 and checks that
+- CI (`.github/workflows/tests.yml`) runs them on Python 3.11, 3.12 and 3.13 and checks that
   `docs/test-vectors.json` matches `python3 tools/gen_vectors.py`.
 - Install on a Pi for a manual test: `./install.sh` (user service, udev rule); remove with `./uninstall.sh`.
 
