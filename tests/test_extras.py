@@ -6,6 +6,7 @@ import unittest
 
 from pilink.client import Client
 from pilink.stream import StreamError
+from pilink.transfers import safe_name
 
 from test_e2e import Harness
 
@@ -110,6 +111,22 @@ class Extras(unittest.TestCase):
         reply, _, final = self.c.stream({"op": "file_push", "name": "evil.txt", "size": 3}, send=b"abc")
         self.assertEqual(final["saved_as"], "evil (1).txt")
         self.assertEqual(sorted(os.listdir(self.h.downloads)), ["evil (1).txt", "evil.txt"])
+
+    def test_long_file_names_are_saved_with_their_extension(self):
+        # Windows allows 255 characters, Linux 255 bytes: these were refused or lost their extension
+        for name in ("a" * 240 + ".pdf", "\u4f1a" * 90 + ".docx", "\u062a\u0642\u0631\u064a\u0631 " * 25 + ".xlsx"):
+            for _ in range(2):                                 # the second copy gets " (1)"
+                _, _, final = self.c.stream({"op": "file_push", "name": name, "size": 3}, send=b"abc")
+                self.assertTrue(final["ok"])
+                self.assertEqual(os.path.splitext(final["saved_as"])[1], os.path.splitext(name)[1])
+                with open(os.path.join(self.h.downloads, final["saved_as"]), "rb") as f:
+                    self.assertEqual(f.read(), b"abc")
+        self.assertEqual(len(os.listdir(self.h.downloads)), 6)
+
+    def test_safe_name(self):
+        for name, want in (("report.pdf", "report.pdf"), ("../.hidden.txt", "hidden.txt"), ("..", "file"),
+                           ("a\ud800b.txt", "ab.txt"), ("x." + "y" * 300, "x." + "y" * 198)):
+            self.assertEqual(safe_name(name), want)
 
     def test_short_upload_leaves_nothing(self):
         with self.assertRaises((StreamError, ConnectionError, OSError, Exception)):

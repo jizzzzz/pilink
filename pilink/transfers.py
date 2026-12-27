@@ -8,6 +8,7 @@ import time
 
 OFFER_TTL = 24 * 3600
 MAX_OFFERS = 64
+NAME_BYTES = 200          # Linux allows 255 bytes per name; leaves room for " (n)" and ".part"
 
 
 def state_dir():
@@ -31,10 +32,19 @@ def download_dir():
 
 
 def safe_name(name):
-    """A plain file name: no directories, control characters or leading dots."""
+    """A plain file name: no directories, control characters or leading dots, short enough to save.
+
+    The limit is in UTF-8 bytes, not characters: 90 Chinese characters are already 270 bytes. A
+    long name loses the end of its stem, never its extension."""
     name = os.path.basename(str(name).replace("\\", "/"))
     name = re.sub(r"[\x00-\x1f\x7f/]", "", name).strip().lstrip(".")
-    return name[:180] or "file"
+    name = name.encode("utf-8", "ignore").decode("utf-8")       # no lone surrogates
+    stem, ext = os.path.splitext(name)
+    if len(ext) > 20:                      # not a real extension, just a dot in a long name
+        stem, ext = name, ""
+    room = NAME_BYTES - len(ext.encode("utf-8"))
+    stem = stem.encode("utf-8")[:room].decode("utf-8", "ignore")   # never half a character
+    return stem + ext if stem else "file" + ext
 
 
 def unique_path(directory, name):
