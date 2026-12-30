@@ -5,6 +5,10 @@
 Use your PC's keyboard and mouse on a Raspberry Pi, or any other Linux machine, over the local
 network. It works with no fixed IP addresses, needs no router setup, and every packet is encrypted.
 
+![Animation: the pointer leaves the Windows PC's screen, continues on the Raspberry Pi, and typing goes to the Pi's terminal](docs/images/demo.gif)
+
+*Illustration of how sharing works, not a screen recording.*
+
 This repository is the **Linux receiver**. The PC side is [PiRemote](https://github.com/jizzzzz/PiRemote),
 a separate companion app that speaks the same open protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
 Anyone can write a compatible client by following the protocol doc and checking against the
@@ -39,10 +43,11 @@ published test vectors.
 
 ## Install
 
-From a clone (or an unpacked git bundle):
+You need two parts: this receiver on the Pi or Linux machine, and
+[Pi Remote](https://github.com/jizzzzz/PiRemote/releases/latest) on the Windows PC.
 
 ```sh
-git clone <repo-url> pilink      # or: git clone pilink.bundle pilink
+git clone https://github.com/jizzzzz/pilink
 cd pilink
 ./install.sh                     # add --deps to install missing packages automatically
 ```
@@ -55,6 +60,19 @@ The installer:
 - uses sudo for a udev rule only if your user can't already create virtual input devices.
 
 To remove it: `./uninstall.sh`. Add `--purge` to also delete keys and pairings.
+
+### Debian package
+
+On Raspberry Pi OS, Debian and Ubuntu you can build and install a package instead:
+
+```sh
+packaging/build-deb.sh
+sudo apt install ./dist/pilink_*_all.deb
+systemctl --user enable --now pilink      # as your normal user, not root
+```
+
+If you used `./install.sh` before, run `./uninstall.sh` first: its per-user copy would take priority over
+the package. Your keys and pairings in `~/.config/pilink` are kept, also when you remove the package.
 
 ## Pairing a PC
 
